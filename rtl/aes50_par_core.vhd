@@ -50,7 +50,8 @@ entity aes50_par_core is
 		G_CLK_OK_REF		: natural := 500000;
 		-- aux RAM words per page (TX and RX, two pages each). A page holds one block's 44 aux words plus the RX
 		-- read-ahead word, so it must be > 44; 128 (256-word RAMs) is the original size, 48 is enough at 48k / 96k.
-		G_AUX_WORDS_PER_PAGE	: positive := 128
+		G_AUX_WORDS_PER_PAGE	: positive := 128;
+		G_FEC_ENABLE			: boolean := false		-- true: AES50-2011 row-level SECDED FEC on RX
 	);
 	port (
 		clk50_i					: in  std_logic;
@@ -101,6 +102,8 @@ entity aes50_par_core is
 		tx_frame_o				: out std_logic;
 		rx_frame_ok_o			: out std_logic;
 		rx_frame_err_o			: out std_logic;		-- bad FCS or cut short
+		rx_fec_corr_o			: out std_logic;		-- bad-FCS frame recovered by SECDED FEC (G_FEC_ENABLE)
+		rx_fec_uncorr_o			: out std_logic;		-- bad-FCS frame with uncorrectable row error (G_FEC_ENABLE)
 		rx_block_o				: out std_logic;		-- a block was streamed out
 		rx_block_drop_o			: out std_logic;		-- a block was dropped (bad frame)
 		rx_assm_o				: out std_logic;		-- a block with the ASSM flag was received
@@ -461,7 +464,7 @@ begin
 
 	-- ================================================================ RX
 	u_deframer : entity work.aes50_rx_deframer
-		generic map (G_AW => AW)
+		generic map (G_AW => AW, G_FEC_ENABLE => G_FEC_ENABLE)
 		port map (
 			clk_i => clk50_i, rst_i => rx_rst, fs48_i => fs48, fs96_i => fs96_i,
 			rmii_crs_dv_i => rmii_crs_dv_i, rmii_rxd_i => rmii_rxd_i,
@@ -470,6 +473,7 @@ begin
 			blk_done_o => blk_done, blk_base_o => blk_base, blk_page_o => blk_page,
 			blk_ok_o => blk_ok, blk_assm_o => blk_assm,
 			frame_ok_o => rx_frame_ok_o, frame_err_o => rx_frame_err_o,
+			frame_fec_corr_o => rx_fec_corr_o, frame_fec_uncorr_o => rx_fec_uncorr_o,
 			fmt_valid_o => fmt_valid_o, fmt_bad_o => fmt_bad_o, fmt_o => fmt_o,
 			user_o => user_octet_rx_o, sync_o => open);
 

@@ -37,7 +37,8 @@ entity aes50_top is
 		G_UART_FIFO_AW		: natural := 11;		-- UART FIFOs: 2**n - 1 bytes
 		G_FSYNC_DELAY		: natural := 0;			-- TDM: 0 = MSB with the WCLK edge, 1 = one BCLK later
 		G_TX_LEAD_ADJ		: integer := 0;			-- TX block alignment against the ASSM (frames)
-		G_SIM_ASSM_SAMPLES	: natural := 2048		-- simulation only: shorter ASSM period
+		G_SIM_ASSM_SAMPLES	: natural := 2048;		-- simulation only: shorter ASSM period
+		G_FEC_ENABLE		: boolean := false		-- true: AES50-2011 row-level SECDED FEC on RX
 	);
 	port (
 		--clk and reset
@@ -129,7 +130,8 @@ begin
 			G_UART_FIFO_AW => G_UART_FIFO_AW,
 			G_FSYNC_DELAY => G_FSYNC_DELAY,
 			G_TX_LEAD_ADJ => G_TX_LEAD_ADJ,
-			G_SIM_ASSM_SAMPLES => G_SIM_ASSM_SAMPLES)
+			G_SIM_ASSM_SAMPLES => G_SIM_ASSM_SAMPLES,
+			G_FEC_ENABLE => G_FEC_ENABLE)
 		port map (
 			clk50_i => clk50_i,
 			rst_i => rst_i,

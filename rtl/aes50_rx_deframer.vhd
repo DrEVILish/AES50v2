@@ -50,7 +50,8 @@ use work.aes50_pkg.all;
 
 entity aes50_rx_deframer is
 	generic (
-		G_AW			: natural := 10			-- sample RAM address width
+		G_AW			: natural := 10;		-- sample RAM address width
+		G_FEC_ENABLE	: boolean := false		-- true: AES50-2011 row-level SECDED FEC (1-bit/32-bit burst correction per row)
 	);
 	port (
 		clk_i			: in  std_logic;		-- 50 MHz RMII clock
@@ -73,15 +74,20 @@ entity aes50_rx_deframer is
 		blk_done_o		: out std_logic;
 		blk_base_o		: out unsigned(G_AW - 1 downto 0);
 		blk_page_o		: out std_logic;				-- aux page of the block
-		blk_ok_o		: out std_logic;				-- all frames of the block had a good FCS
+		blk_ok_o		: out std_logic;				-- all frames of the block had a good FCS (or FEC-recovered)
 		blk_assm_o		: out std_logic;				-- block started with an ASSM frame
 
-		frame_ok_o		: out std_logic;				-- pulse per frame with good FCS
-		frame_err_o		: out std_logic;				-- pulse per frame with bad FCS / truncated
+		frame_ok_o		: out std_logic;				-- pulse per frame with good FCS (or FEC-recovered)
+		frame_err_o		: out std_logic;				-- pulse per frame with bad FCS / truncated (unrecoverable)
 		-- pulse per good frame that ended one 32-bit word early (the frames of the AES50 v1 IP and
 		-- its forks: row 10's global parity block missing, its FCS right after row 10 block 30; 1430 bytes after
 		-- the SFD instead of 1434). Such a frame is accepted (frame_ok_o too): the receiver never uses parity.
 		frame_short_o	: out std_logic;
+		-- AES50-2011 FEC status pulses (active only when G_FEC_ENABLE = true):
+		-- frame_fec_corr_o pulses when a bad-FCS frame was recovered by SECDED FEC;
+		-- frame_fec_uncorr_o pulses when a bad-FCS frame had an uncorrectable row error.
+		frame_fec_corr_o	: out std_logic;
+		frame_fec_uncorr_o	: out std_logic;
 		-- format detection. At the end of every header with the AES50 EtherType and protocol
 		-- id: fmt_valid_o pulses when octet 18 is a known format (0x06 / 0x46 / 0x56) and octet 21 is its
 		-- CRC-8 (for the frame's ASSM flag), whatever fs48_i / fs96_i select; fmt_o holds octet 18 until the
@@ -100,6 +106,8 @@ architecture rtl of aes50_rx_deframer is
 
 	type state_t is (S_IDLE, S_PREAMBLE, S_HEADER, S_PAYLOAD, S_FCS, S_SKIP);
 	type pair_ctx_ram_t is array (0 to 31) of std_logic_vector(47 downto 0);
+	type syn_arr_t is array (0 to 4) of std_logic_vector(31 downto 0);
+	type row_buf_t is array (0 to 63) of std_logic_vector(31 downto 0);
 
 	-- RMII inputs registered (IO register)
 	signal rx_dv_r				: std_logic;
@@ -165,6 +173,53 @@ architecture rtl of aes50_rx_deframer is
 	signal aux_word_addr		: unsigned(6 downto 0);
 	signal aux_words			: std_logic_vector(63 downto 0);
 
+	-- AES50-2011 row-level SECDED FEC (only synthesized when G_FEC_ENABLE = true)
+	signal fec_cur_word			: std_logic_vector(31 downto 0);
+	signal syn_p				: syn_arr_t;
+	signal syn_g				: std_logic_vector(31 downto 0);
+	signal row_buf_we			: std_logic;
+	signal row_buf_waddr		: unsigned(5 downto 0);
+	signal row_buf_wdata		: std_logic_vector(31 downto 0);
+	signal row_buf_raddr		: unsigned(5 downto 0);
+	signal row_buf_rdata		: std_logic_vector(31 downto 0);
+
+	signal drain_active			: std_logic;
+	signal drain_prefetch		: std_logic;
+	signal drain_finishing		: std_logic;
+	signal drain_bank			: std_logic;
+	signal drain_last_row		: std_logic;
+	signal drain_blk			: unsigned(4 downto 0);
+	signal drain_dibit			: unsigned(3 downto 0);
+	signal drain_word			: std_logic_vector(31 downto 0);
+	signal drain_syn_p			: syn_arr_t;
+	signal drain_syn_g			: std_logic_vector(31 downto 0);
+	signal drain_row_bit		: unsigned(5 downto 0);
+	signal drain_chunk_bit		: unsigned(5 downto 0);
+	signal drain_use_pair1		: std_logic;
+	signal drain_bit0_idx		: unsigned(5 downto 0);
+	signal drain_bit1_idx		: unsigned(5 downto 0);
+	signal drain_row_addr		: unsigned(G_AW - 1 downto 0);
+	signal drain_ch_ofs			: unsigned(G_AW - 1 downto 0);
+	signal drain_synced			: std_logic;
+	signal frame_aux_start		: unsigned(6 downto 0);
+	signal frame_fec_corr		: std_logic;
+	signal frame_fec_uncorr		: std_logic;
+	signal drain_fcs_full_ok	: std_logic;
+	signal drain_fcs_short_ok	: std_logic;
+	signal drain_blk_complete	: std_logic;
+	signal drain_hdr_user		: std_logic_vector(7 downto 0);
+
+	function next_data_block(blk : unsigned(4 downto 0)) return unsigned is
+		variable b : natural := to_integer(blk);
+	begin
+		case b is
+			when 14 => return to_unsigned(16, 5);
+			when 22 => return to_unsigned(24, 5);
+			when 26 => return to_unsigned(28, 5);
+			when others => return blk + 1;
+		end case;
+	end function;
+
 
 	function mul48(s : unsigned(3 downto 0)) return unsigned is
 		variable v : unsigned(G_AW + 5 downto 0) := resize(s, G_AW + 6);
@@ -198,6 +253,25 @@ begin
 		end if;
 	end process;
 
+	-- ping-pong 2-row buffer for SECDED FEC (not inferred when G_FEC_ENABLE = false)
+	gen_fec_buf : if G_FEC_ENABLE generate
+		signal row_buf : row_buf_t := (others => (others => '0'));
+		attribute ram_style of row_buf : signal is "distributed";
+	begin
+		process (clk_i)
+		begin
+			if rising_edge(clk_i) then
+				if row_buf_we = '1' then
+					row_buf(to_integer(row_buf_waddr)) <= row_buf_wdata;
+				end if;
+				row_buf_rdata <= row_buf(to_integer(row_buf_raddr));
+			end if;
+		end process;
+	end generate;
+	gen_no_fec_buf : if not G_FEC_ENABLE generate
+		row_buf_rdata <= (others => '0');
+	end generate;
+
 	process (clk_i)
 		variable new_chunk_bit	: unsigned(5 downto 0);
 		variable bit_sum		: unsigned(6 downto 0);
@@ -210,22 +284,37 @@ begin
 		variable new_lc25		: std_logic_vector(31 downto 0);
 		variable hdr_octet		: std_logic_vector(7 downto 0);
 		variable hdr_crc_ok		: boolean;
+		variable v_syn_p		: syn_arr_t;
+		variable v_syn_g		: std_logic_vector(31 downto 0);
+		variable d_word			: std_logic_vector(31 downto 0);
+		variable d_raw			: std_logic_vector(1 downto 0);
+		variable d_corr			: std_logic_vector(1 downto 0);
+		variable s0, s1			: unsigned(4 downto 0);
+		variable g0, g1			: std_logic;
+		variable c0, c1			: std_logic;
+		variable d_blk_kind		: natural range 0 to 4;
+		variable d_next_blk		: unsigned(4 downto 0);
+		variable d_new_chunk_bit: unsigned(5 downto 0);
+		variable fec_recovered	: boolean;
 	begin
 		if rising_edge(clk_i) then
 
 			rx_dv_r	<= rmii_crs_dv_i;
 			rxd_r	<= rmii_rxd_i;
 
-			ram_we_o		<= '0';
-			aux_we_o		<= '0';
-			blk_done_o		<= '0';
-			frame_ok_o		<= '0';
-			frame_short_o	<= '0';
-			frame_err_o		<= '0';
-			fmt_valid_o		<= '0';
-			fmt_bad_o		<= '0';
-			block_complete	:= false;
-			frame_good		:= false;
+			ram_we_o			<= '0';
+			aux_we_o			<= '0';
+			row_buf_we			<= '0';
+			blk_done_o			<= '0';
+			frame_ok_o			<= '0';
+			frame_short_o		<= '0';
+			frame_err_o			<= '0';
+			frame_fec_corr_o	<= '0';
+			frame_fec_uncorr_o	<= '0';
+			fmt_valid_o			<= '0';
+			fmt_bad_o			<= '0';
+			block_complete		:= false;
+			frame_good			:= false;
 
 			case state is
 
@@ -328,7 +417,9 @@ begin
 							next_row_bit	<= resize(bit_sum, 6);
 							next_row_sample	<= (others => '0');
 						end if;
-						ctx_rd_lc <= (others => '0');		-- context of LC0
+						if not G_FEC_ENABLE then
+							ctx_rd_lc <= (others => '0');	-- context of LC0
+						end if;
 					end if;
 
 					if step_cnt = 87 then
@@ -365,10 +456,18 @@ begin
 							bit1_idx		<= chunk_index(new_chunk_bit + 1, fs48_i);
 							use_pair1		<= '0';
 							ch_ofs			<= (others => '0');
-							if fs48_i = '0' and second_half = '1' and frame_assm = '0' then
-								aux_word_addr <= to_unsigned(C_AUX_WORDS_PER_FRAME, 7);
+							if G_FEC_ENABLE then
+								if fs48_i = '0' and second_half = '1' and frame_assm = '0' then
+									frame_aux_start <= to_unsigned(C_AUX_WORDS_PER_FRAME, 7);
+								else
+									frame_aux_start <= (others => '0');
+								end if;
 							else
-								aux_word_addr <= (others => '0');
+								if fs48_i = '0' and second_half = '1' and frame_assm = '0' then
+									aux_word_addr <= to_unsigned(C_AUX_WORDS_PER_FRAME, 7);
+								else
+									aux_word_addr <= (others => '0');
+								end if;
 							end if;
 						end if;
 					end if;
@@ -379,75 +478,137 @@ begin
 					fcs_crc  <= crc32_d2(fcs_crc, rxd_r);
 					blk_kind := block_kind(block_idx);
 
-					if dibit_idx = 0 and blk_kind = K_AUDIO then	-- continue the LC's sample pair
-						new_a := ctx_rd_data(47 downto 24);
-						new_b := ctx_rd_data(23 downto 0);
-					else
-						new_a := pair_a;
-						new_b := pair_b;
-					end if;
-
-					if blk_kind = K_AUDIO then
-						shift_in_bit(bit0_idx, rxd_r(0), new_a, new_b);
-						shift_in_bit(bit1_idx, rxd_r(1), new_a, new_b);
-						-- sample pair complete (b0 received): start the two writes
-						if (bit0_idx = 47 or bit1_idx = 47) and synced = '1' then
-							wr_step <= "01";
-							if use_pair1 = '1' then
-								wr_addr <= row_addr + C_AUDIO_CHANNELS + ch_ofs;
-							else
-								wr_addr <= row_addr + ch_ofs;
-							end if;
-							ram_data_o	<= new_a;
-							wr_b_data	<= new_b;
-						end if;
-					end if;
-					pair_a <= new_a;
-					pair_b <= new_b;
-
-					if blk_kind = K_AUX_EVEN then
-						aux_lc24 <= rxd_r & aux_lc24(31 downto 2);
-					end if;
-					new_lc25 := rxd_r & aux_lc25(31 downto 2);
-					if blk_kind = K_AUX_ODD then
-						aux_lc25 <= new_lc25;
-					end if;
-
-					-- advance the position inside the sample-pair chunk
-					if resize(chunk_bit, 7) + 2 = chunk_len(fs48_i) then
-						new_chunk_bit	:= (others => '0');
-						use_pair1		<= '1';
-					else
-						new_chunk_bit	:= chunk_bit + 2;
-					end if;
-
-					-- read the context of the next block's LC
-					if dibit_idx = 14 then
-						if block_idx = 31 then
-							next_block := (others => '0');
+					if not G_FEC_ENABLE then
+						if dibit_idx = 0 and blk_kind = K_AUDIO then	-- continue the LC's sample pair
+							new_a := ctx_rd_data(47 downto 24);
+							new_b := ctx_rd_data(23 downto 0);
 						else
-							next_block := block_idx + 1;
+							new_a := pair_a;
+							new_b := pair_b;
 						end if;
-						ctx_rd_lc <= block_lc(next_block);
+
+						if blk_kind = K_AUDIO then
+							shift_in_bit(bit0_idx, rxd_r(0), new_a, new_b);
+							shift_in_bit(bit1_idx, rxd_r(1), new_a, new_b);
+							-- sample pair complete (b0 received): start the two writes
+							if (bit0_idx = 47 or bit1_idx = 47) and synced = '1' then
+								wr_step <= "01";
+								if use_pair1 = '1' then
+									wr_addr <= row_addr + C_AUDIO_CHANNELS + ch_ofs;
+								else
+									wr_addr <= row_addr + ch_ofs;
+								end if;
+								ram_data_o	<= new_a;
+								wr_b_data	<= new_b;
+							end if;
+						end if;
+						pair_a <= new_a;
+						pair_b <= new_b;
+
+						if blk_kind = K_AUX_EVEN then
+							aux_lc24 <= rxd_r & aux_lc24(31 downto 2);
+						end if;
+						new_lc25 := rxd_r & aux_lc25(31 downto 2);
+						if blk_kind = K_AUX_ODD then
+							aux_lc25 <= new_lc25;
+						end if;
+
+						-- advance the position inside the sample-pair chunk
+						if resize(chunk_bit, 7) + 2 = chunk_len(fs48_i) then
+							new_chunk_bit	:= (others => '0');
+							use_pair1		<= '1';
+						else
+							new_chunk_bit	:= chunk_bit + 2;
+						end if;
+
+						-- read the context of the next block's LC
+						if dibit_idx = 14 then
+							if block_idx = 31 then
+								next_block := (others => '0');
+							else
+								next_block := block_idx + 1;
+							end if;
+							ctx_rd_lc <= block_lc(next_block);
+						end if;
+					else
+						-- FEC frontend: shift 32-bit block word and update 6x32-bit SECDED syndromes
+						fec_cur_word <= rxd_r & fec_cur_word(31 downto 2);
+						for k in 0 to 4 loop
+							if block_idx(k) = '0' then
+								if block_idx = 0 then
+									v_syn_p(k) := rxd_r & syn_p(k)(31 downto 2);
+								else
+									v_syn_p(k) := (syn_p(k)(1 downto 0) xor rxd_r) & syn_p(k)(31 downto 2);
+								end if;
+							else
+								v_syn_p(k) := syn_p(k)(1 downto 0) & syn_p(k)(31 downto 2);
+							end if;
+							syn_p(k) <= v_syn_p(k);
+						end loop;
+						if block_idx = 0 then
+							v_syn_g := rxd_r & syn_g(31 downto 2);
+						else
+							v_syn_g := (syn_g(1 downto 0) xor rxd_r) & syn_g(31 downto 2);
+						end if;
+						syn_g <= v_syn_g;
+						if dibit_idx = 15 then
+							row_buf_we		<= '1';
+							row_buf_waddr	<= row_idx(0) & block_idx;
+							row_buf_wdata	<= rxd_r & fec_cur_word(31 downto 2);
+						end if;
 					end if;
 
 					-- end of block
 					dibit_idx <= dibit_idx + 1;
 					if dibit_idx = 15 then
-						if blk_kind = K_AUDIO then				-- save the partly received pair
-							pair_ctx_ram(to_integer(block_lc(block_idx))) <= new_a & new_b;
+						if not G_FEC_ENABLE then
+							if blk_kind = K_AUDIO then				-- save the partly received pair
+								pair_ctx_ram(to_integer(block_lc(block_idx))) <= new_a & new_b;
+							end if;
+							if blk_kind = K_AUX_ODD then			-- 4 aux words of this row are complete
+								for i in 0 to 31 loop
+									aux64(2 * i)		:= aux_lc24(i);
+									aux64(2 * i + 1)	:= new_lc25(i);
+								end loop;
+								aux_words	<= aux64;
+								aux_wr_left	<= "100";
+							end if;
+							new_chunk_bit	:= row_bit;
+							use_pair1		<= '0';
 						end if;
-						if blk_kind = K_AUX_ODD then			-- 4 aux words of this row are complete
-							for i in 0 to 31 loop
-								aux64(2 * i)		:= aux_lc24(i);
-								aux64(2 * i + 1)	:= new_lc25(i);
-							end loop;
-							aux_words	<= aux64;
-							aux_wr_left	<= "100";
-						end if;
-						new_chunk_bit	:= row_bit;
-						use_pair1		<= '0';
 						if block_idx = 31 then
+							if G_FEC_ENABLE then
+								-- launch SECDED correction & unpack drain for the completed row
+								for k in 0 to 4 loop
+									drain_syn_p(k) <= not v_syn_p(k);
+								end loop;
+								drain_syn_g			<= not v_syn_g;
+								drain_active		<= '1';
+								drain_prefetch		<= '1';
+								drain_bank			<= row_idx(0);
+								drain_blk			<= (others => '0');
+								drain_dibit			<= (others => '0');
+								drain_row_bit		<= row_bit;
+								drain_chunk_bit		<= row_bit;
+								drain_bit0_idx		<= chunk_index(row_bit, fs48_i);
+								drain_bit1_idx		<= chunk_index(row_bit + 1, fs48_i);
+								drain_use_pair1		<= '0';
+								drain_row_addr		<= block_base + mul48(row_sample);
+								drain_ch_ofs		<= (others => '0');
+								drain_synced		<= synced;
+								row_buf_raddr		<= row_idx(0) & "00000";
+								ctx_rd_lc			<= (others => '0');
+								if row_idx = 0 then
+									aux_word_addr		<= frame_aux_start;
+									frame_fec_corr		<= '0';
+									frame_fec_uncorr	<= '0';
+								end if;
+								if row_idx = C_ROWS_PER_FRAME - 1 then
+									drain_last_row <= '1';
+								else
+									drain_last_row <= '0';
+								end if;
+							end if;
 							block_idx <= (others => '0');
 							if row_idx = C_ROWS_PER_FRAME - 1 then
 								state		<= S_FCS;
@@ -472,9 +633,11 @@ begin
 							ch_ofs		<= resize(block_lc(block_idx + 1) & '0', G_AW);
 						end if;
 					end if;
-					chunk_bit	<= new_chunk_bit;
-					bit0_idx	<= chunk_index(new_chunk_bit, fs48_i);
-					bit1_idx	<= chunk_index(new_chunk_bit + 1, fs48_i);
+					if not G_FEC_ENABLE then
+						chunk_bit	<= new_chunk_bit;
+						bit0_idx	<= chunk_index(new_chunk_bit, fs48_i);
+						bit1_idx	<= chunk_index(new_chunk_bit + 1, fs48_i);
+					end if;
 
 					-- a frame one word short sends its FCS where row 10 block 31 would be
 					if row_idx = C_ROWS_PER_FRAME - 1 and block_idx = 30 and dibit_idx = 15 then
@@ -493,6 +656,10 @@ begin
 						state		<= S_IDLE;
 						frame_err_o	<= '1';
 						block_ok	<= '0';
+						if G_FEC_ENABLE then
+							drain_active	<= '0';
+							drain_finishing	<= '0';
+						end if;
 						-- A cut frame loses the two-frame phase at 44.1k; wait for ASSM.
 						if fs48_i = '0' then
 							synced <= '0';
@@ -513,20 +680,39 @@ begin
 					step_cnt <= step_cnt + 1;
 					if step_cnt = 15 then
 						state <= S_SKIP;
-						frame_good := (rxd_r = not fcs_crc(1 downto 0) and fcs_ok = '1') or
-							(short_ok = '1' and rx_dv_r = '0');
-						if frame_good then
-							frame_ok_o <= '1';
-							user_o <= hdr_user;
-							if not (rxd_r = not fcs_crc(1 downto 0) and fcs_ok = '1') then
-								frame_short_o <= '1';
+						if G_FEC_ENABLE then
+							if rxd_r = not fcs_crc(1 downto 0) and fcs_ok = '1' then
+								drain_fcs_full_ok <= '1';
+							else
+								drain_fcs_full_ok <= '0';
 							end if;
+							if short_ok = '1' and rx_dv_r = '0' then
+								drain_fcs_short_ok <= '1';
+							else
+								drain_fcs_short_ok <= '0';
+							end if;
+							if fs48_i = '1' or second_half = '1' then
+								drain_blk_complete <= '1';
+							else
+								drain_blk_complete <= '0';
+							end if;
+							drain_hdr_user <= hdr_user;
 						else
-							frame_err_o	<= '1';
-							block_ok	<= '0';
-						end if;
-						if fs48_i = '1' or second_half = '1' then
-							block_complete := true;
+							frame_good := (rxd_r = not fcs_crc(1 downto 0) and fcs_ok = '1') or
+								(short_ok = '1' and rx_dv_r = '0');
+							if frame_good then
+								frame_ok_o <= '1';
+								user_o <= hdr_user;
+								if not (rxd_r = not fcs_crc(1 downto 0) and fcs_ok = '1') then
+									frame_short_o <= '1';
+								end if;
+							else
+								frame_err_o	<= '1';
+								block_ok	<= '0';
+							end if;
+							if fs48_i = '1' or second_half = '1' then
+								block_complete := true;
+							end if;
 						end if;
 						second_half <= not second_half;
 					end if;
@@ -538,6 +724,155 @@ begin
 					end if;
 
 			end case;
+
+			-- ----------------------------------------------------------------
+			-- AES50-2011 SECDED FEC row drain & sample/aux unpack (G_FEC_ENABLE = true)
+			if G_FEC_ENABLE and drain_active = '1' then
+				if drain_prefetch = '1' then
+					drain_prefetch <= '0';
+				else
+					d_blk_kind := block_kind(drain_blk);
+					if drain_dibit = 0 then
+						d_word := row_buf_rdata;
+						if d_blk_kind = K_AUDIO then
+							new_a := ctx_rd_data(47 downto 24);
+							new_b := ctx_rd_data(23 downto 0);
+						else
+							new_a := pair_a;
+							new_b := pair_b;
+						end if;
+					else
+						d_word := drain_word;
+						new_a  := pair_a;
+						new_b  := pair_b;
+					end if;
+					d_raw := d_word(1 downto 0);
+					drain_word <= "00" & d_word(31 downto 2);
+
+					-- inspect syndromes for the current dibit (bit 0 and bit 1)
+					s0 := drain_syn_p(4)(0) & drain_syn_p(3)(0) & drain_syn_p(2)(0) & drain_syn_p(1)(0) & drain_syn_p(0)(0);
+					g0 := drain_syn_g(0);
+					s1 := drain_syn_p(4)(1) & drain_syn_p(3)(1) & drain_syn_p(2)(1) & drain_syn_p(1)(1) & drain_syn_p(0)(1);
+					g1 := drain_syn_g(1);
+
+					-- classify row errors once across all 32 bit columns (during block 0)
+					if drain_blk = 0 then
+						if (g0 = '0' and s0 /= 0) or (g1 = '0' and s1 /= 0) then
+							frame_fec_uncorr <= '1';
+						end if;
+						if g0 = '1' or g1 = '1' then
+							frame_fec_corr <= '1';
+						end if;
+					end if;
+
+					-- apply single-bit correction if syndrome points to this block
+					if g0 = '1' and s0 /= 0 and (not s0) = drain_blk then c0 := '1'; else c0 := '0'; end if;
+					if g1 = '1' and s1 /= 0 and (not s1) = drain_blk then c1 := '1'; else c1 := '0'; end if;
+					d_corr := (d_raw(1) xor c1) & (d_raw(0) xor c0);
+
+					-- rotate syndromes right by 2 bits so next dibit is at (1 downto 0)
+					for k in 0 to 4 loop
+						drain_syn_p(k) <= drain_syn_p(k)(1 downto 0) & drain_syn_p(k)(31 downto 2);
+					end loop;
+					drain_syn_g <= drain_syn_g(1 downto 0) & drain_syn_g(31 downto 2);
+
+					if d_blk_kind = K_AUDIO then
+						shift_in_bit(drain_bit0_idx, d_corr(0), new_a, new_b);
+						shift_in_bit(drain_bit1_idx, d_corr(1), new_a, new_b);
+						if (drain_bit0_idx = 47 or drain_bit1_idx = 47) and drain_synced = '1' then
+							wr_step <= "01";
+							if drain_use_pair1 = '1' then
+								wr_addr <= drain_row_addr + C_AUDIO_CHANNELS + drain_ch_ofs;
+							else
+								wr_addr <= drain_row_addr + drain_ch_ofs;
+							end if;
+							ram_data_o	<= new_a;
+							wr_b_data	<= new_b;
+						end if;
+					end if;
+					pair_a <= new_a;
+					pair_b <= new_b;
+
+					if d_blk_kind = K_AUX_EVEN then
+						aux_lc24 <= d_corr & aux_lc24(31 downto 2);
+					end if;
+					new_lc25 := d_corr & aux_lc25(31 downto 2);
+					if d_blk_kind = K_AUX_ODD then
+						aux_lc25 <= new_lc25;
+					end if;
+
+					if resize(drain_chunk_bit, 7) + 2 = chunk_len(fs48_i) then
+						d_new_chunk_bit	:= (others => '0');
+						drain_use_pair1	<= '1';
+					else
+						d_new_chunk_bit	:= drain_chunk_bit + 2;
+					end if;
+
+					if drain_dibit = 14 and drain_blk /= 28 then
+						d_next_blk		:= next_data_block(drain_blk);
+						row_buf_raddr	<= drain_bank & d_next_blk;
+						ctx_rd_lc		<= block_lc(d_next_blk);
+					end if;
+
+					drain_dibit <= drain_dibit + 1;
+					if drain_dibit = 15 then
+						if d_blk_kind = K_AUDIO then
+							pair_ctx_ram(to_integer(block_lc(drain_blk))) <= new_a & new_b;
+						end if;
+						if d_blk_kind = K_AUX_ODD then
+							for i in 0 to 31 loop
+								aux64(2 * i)		:= aux_lc24(i);
+								aux64(2 * i + 1)	:= new_lc25(i);
+							end loop;
+							aux_words	<= aux64;
+							aux_wr_left	<= "100";
+						end if;
+						d_new_chunk_bit	:= drain_row_bit;
+						drain_use_pair1	<= '0';
+						if drain_blk = 28 then
+							drain_active <= '0';
+							if drain_last_row = '1' then
+								-- wait for the final 4 aux words of row 10 to finish writing before flipping aux_page
+								drain_finishing <= '1';
+							end if;
+						else
+							d_next_blk		:= next_data_block(drain_blk);
+							drain_blk		<= d_next_blk;
+							drain_ch_ofs	<= resize(block_lc(d_next_blk) & '0', G_AW);
+						end if;
+					end if;
+					drain_chunk_bit	<= d_new_chunk_bit;
+					drain_bit0_idx	<= chunk_index(d_new_chunk_bit, fs48_i);
+					drain_bit1_idx	<= chunk_index(d_new_chunk_bit + 1, fs48_i);
+				end if;
+			end if;
+
+			-- complete the FEC frame once row 10's final aux writes have drained
+			if G_FEC_ENABLE and drain_finishing = '1' and aux_wr_left = 0 then
+				drain_finishing <= '0';
+				fec_recovered := (drain_fcs_full_ok = '0') and (drain_fcs_short_ok = '0') and
+								 (frame_fec_uncorr = '0');
+				frame_good := (drain_fcs_full_ok = '1') or (drain_fcs_short_ok = '1') or fec_recovered;
+				if frame_good then
+					frame_ok_o <= '1';
+					if drain_fcs_full_ok = '1' or drain_fcs_short_ok = '1' then
+						user_o <= drain_hdr_user;
+					end if;
+					if drain_fcs_short_ok = '1' and drain_fcs_full_ok = '0' then
+						frame_short_o <= '1';
+					end if;
+					if fec_recovered then
+						frame_fec_corr_o <= '1';
+					end if;
+				else
+					frame_err_o			<= '1';
+					frame_fec_uncorr_o	<= '1';
+					block_ok			<= '0';
+				end if;
+				if drain_blk_complete = '1' then
+					block_complete := true;
+				end if;
+			end if;
 
 			-- report a complete block, then continue in the ring / next aux page
 			if block_complete and synced = '1' then
@@ -570,7 +905,7 @@ begin
 
 			-- aux RAM writes: 4 words per row
 			if aux_wr_left /= 0 then
-				if synced = '1' then
+				if (not G_FEC_ENABLE and synced = '1') or (G_FEC_ENABLE and drain_synced = '1') then
 					aux_we_o <= '1';
 				end if;
 				aux_addr_o		<= aux_page & aux_word_addr;
@@ -583,14 +918,20 @@ begin
 			row_addr <= block_base + mul48(row_sample);
 
 			if rst_i = '1' then
-				state		<= S_IDLE;
-				synced		<= '0';
-				second_half	<= '0';
-				block_base	<= (others => '0');
-				aux_page	<= '0';
-				wr_step		<= "00";
-				aux_wr_left	<= "000";
-				user_o		<= x"00";
+				state				<= S_IDLE;
+				synced				<= '0';
+				second_half			<= '0';
+				block_base			<= (others => '0');
+				aux_page			<= '0';
+				wr_step				<= "00";
+				aux_wr_left			<= "000";
+				user_o				<= x"00";
+				fmt_o				<= x"00";
+				drain_active		<= '0';
+				drain_prefetch		<= '0';
+				drain_finishing		<= '0';
+				frame_fec_corr		<= '0';
+				frame_fec_uncorr	<= '0';
 			end if;
 		end if;
 	end process;

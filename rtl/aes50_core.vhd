@@ -58,7 +58,8 @@ entity aes50_core is
 		G_UART_FIFO_AW		: natural := 11;		-- UART FIFOs: 2**n - 1 bytes
 		G_FSYNC_DELAY		: natural := 0;			-- TDM: 0 = MSB with the WCLK edge, 1 = one BCLK later
 		G_TX_LEAD_ADJ		: integer := 0;			-- TX block alignment against the ASSM (frames)
-		G_SIM_ASSM_SAMPLES	: natural := 2048		-- simulation only: shorter ASSM period
+		G_SIM_ASSM_SAMPLES	: natural := 2048;		-- simulation only: shorter ASSM period
+		G_FEC_ENABLE		: boolean := false		-- true: AES50-2011 row-level SECDED FEC on RX
 	);
 	port (
 		--clk and reset
@@ -114,6 +115,9 @@ entity aes50_core is
 		-- one clk50 pulse per received block that was dropped (a frame of it had a bad FCS or was cut
 		-- short); its audio is not played, the TDM / I2S output carries zeros for that block instead
 		rx_blk_drop_o						: out std_logic;
+		-- AES50-2011 FEC status pulses (active when G_FEC_ENABLE = true)
+		rx_fec_corr_o						: out std_logic;
+		rx_fec_uncorr_o						: out std_logic;
 
 		--debug signals
 		dbg_o								: out std_logic_vector(7 downto 0);
@@ -508,7 +512,7 @@ begin
 
 	-- ================================================================ RX deframer (clk50)
 	u_deframer : entity work.aes50_rx_deframer
-		generic map (G_AW => AW)
+		generic map (G_AW => AW, G_FEC_ENABLE => G_FEC_ENABLE)
 		port map (
 			clk_i => clk50_i, rst_i => rx_rst, fs48_i => fs48,
 			rmii_crs_dv_i => rmii_crs_dv_i, rmii_rxd_i => rmii_rxd_i,
@@ -516,7 +520,9 @@ begin
 			aux_we_o => rxa_we, aux_addr_o => rxa_waddr, aux_data_o => rxa_wdata,
 			blk_done_o => rx_blk_done, blk_base_o => rx_blk_base, blk_page_o => rx_blk_page,
 			blk_ok_o => rx_blk_ok, blk_assm_o => rx_blk_assm,
-			frame_ok_o => open, frame_err_o => open, sync_o => open);
+			frame_ok_o => open, frame_err_o => open,
+			frame_fec_corr_o => rx_fec_corr_o, frame_fec_uncorr_o => rx_fec_uncorr_o,
+			sync_o => open);
 
 	-- report received blocks to the TDM interface (toggle, data held until the next block).
 	-- only good blocks; the samples of a block are written before its FCS is known, so a block with a
