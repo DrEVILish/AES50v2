@@ -132,10 +132,17 @@ architecture rtl of aes50_tdm_serdes is
 	signal tdm_out_shift		: line_words_t;
 	signal tdm_out_bit			: std_logic_vector(6 downto 0);	-- registered on the falling edge
 
-	-- TX block forming
+	-- TX block forming: continuous block grid anchored to ASSM so the first
+	-- block starts on the next aligned boundary while the ASSM-flagged block
+	-- still ends at frame G_ASSM_FRAMES - 1 - G_TX_LEAD_ADJ after the ASSM.
+	constant GRID_E				: natural := G_ASSM_FRAMES - 1 - G_TX_LEAD_ADJ;
+	constant GRID_FIB0_48		: natural := 6 - 1 - (GRID_E mod 6);
+	constant GRID_CNT0_48		: natural := (1024 - (GRID_E / 6) mod 1024) mod 1024;
+	constant GRID_FIB0_44		: natural := 11 - 1 - (GRID_E mod 11);
+	constant GRID_CNT0_44		: natural := (2048 - (GRID_E / 11) mod 2048) mod 2048;
 	signal frames_since_assm	: unsigned(10 downto 0);
 	signal assm_pending			: std_logic;
-	signal tx_aligned			: std_logic;				-- ASSM seen while enabled, waiting for the block start
+	signal tx_aligned			: std_logic;				-- ASSM seen while enabled, grid is anchored
 	signal tx_active			: std_logic;				-- blocks are being formed
 	signal tx_frame_in_block	: unsigned(3 downto 0);
 	signal tx_block_cnt			: unsigned(10 downto 0);	-- for the ASSM flag (every 1024 / 2048 blocks)
@@ -248,31 +255,37 @@ begin
 			end if;
 			if frame_start then
 				frames_since_assm <= frames_since_assm + 1;
+				-- TX: continuous block grid; start on the next aligned boundary once anchored
+				if tx_frame_in_block = last_frame_idx(fs48_i) then
+					tx_frame_in_block	<= (others => '0');
+					tx_block_cnt		<= tx_block_cnt + 1;
+					if tx_active = '1' then
+						tx_block_addr <= tx_frame_addr + C_AUDIO_CHANNELS;
+					elsif tx_aligned = '1' and tx_en_sync(1) = '1' and assm_pending = '0' then
+						tx_active		<= '1';
+						tx_block_addr	<= tx_frame_addr + C_AUDIO_CHANNELS;
+					end if;
+				else
+					tx_frame_in_block <= tx_frame_in_block + 1;
+				end if;
+				if tx_active = '1' or (tx_frame_in_block = last_frame_idx(fs48_i) and tx_aligned = '1' and tx_en_sync(1) = '1' and assm_pending = '0') then
+					tx_frame_addr <= tx_frame_addr + C_AUDIO_CHANNELS;
+				end if;
 				if assm_pending = '1' then					-- this frame is the ASSM frame
 					assm_pending		<= '0';
 					frames_since_assm	<= (others => '0');
 					if tx_en_sync(1) = '1' and framed = '1' then
 						tx_aligned <= '1';
 					end if;
-				end if;
-				-- TX: next frame of the block / next block / first block
-				if tx_active = '1' then
-					if tx_frame_in_block = last_frame_idx(fs48_i) then
-						tx_frame_in_block	<= (others => '0');
-						tx_block_addr		<= tx_frame_addr + C_AUDIO_CHANNELS;
-						tx_block_cnt		<= tx_block_cnt + 1;
-					else
-						tx_frame_in_block <= tx_frame_in_block + 1;
+					if tx_active = '0' then
+						if fs48_i = '1' then
+							tx_frame_in_block	<= to_unsigned(GRID_FIB0_48, 4);
+							tx_block_cnt		<= to_unsigned(GRID_CNT0_48, 11);
+						else
+							tx_frame_in_block	<= to_unsigned(GRID_FIB0_44, 4);
+							tx_block_cnt		<= to_unsigned(GRID_CNT0_44, 11);
+						end if;
 					end if;
-					tx_frame_addr <= tx_frame_addr + C_AUDIO_CHANNELS;
-				elsif tx_aligned = '1' and
-					  frames_since_assm = to_unsigned(G_ASSM_FRAMES - 2 - G_TX_LEAD_ADJ, 11) - last_frame_idx(fs48_i) then
-					-- frames_since_assm is the index (relative to the ASSM frame) of the frame that ends now
-					tx_active			<= '1';
-					tx_frame_in_block	<= (others => '0');
-					tx_block_cnt		<= (others => '0');
-					tx_frame_addr		<= tx_frame_addr + C_AUDIO_CHANNELS;
-					tx_block_addr		<= tx_frame_addr + C_AUDIO_CHANNELS;
 				end if;
 				-- RX playout: the next-frame context becomes current
 				play_active_cur	<= play_active_next;
