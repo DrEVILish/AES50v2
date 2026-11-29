@@ -108,9 +108,11 @@ architecture rtl of aes50_rx_deframer is
 	signal state				: state_t;
 	signal step_cnt				: unsigned(12 downto 0);	-- dibit counter in header / FCS
 	signal hdr_shift			: std_logic_vector(7 downto 0);	-- header octet being received
-	signal header_ok			: std_logic;				-- EtherType, protocol and audio format match
+	signal header_ok			: std_logic;				-- EtherType, protocol, version, type and audio format match
 	signal frame_assm			: std_logic;				-- ASSM flag of the current frame
 	signal eth_ok				: std_logic;				-- EtherType and protocol id match
+	signal hdr_meta_ok			: std_logic;				-- octets 16, 17, 19, 20 are valid AES50 audio values
+	signal hdr_crc8				: std_logic_vector(7 downto 0);	-- running CRC-8 over octets 16..20
 	signal hdr_fmt				: std_logic_vector(7 downto 0);	-- octet 18
 	signal hdr_user				: std_logic_vector(7 downto 0);	-- octet 15, to user_o if the FCS is good
 	signal fcs_crc				: std_logic_vector(31 downto 0);
@@ -206,6 +208,8 @@ begin
 		variable frame_good		: boolean;
 		variable aux64			: std_logic_vector(63 downto 0);
 		variable new_lc25		: std_logic_vector(31 downto 0);
+		variable hdr_octet		: std_logic_vector(7 downto 0);
+		variable hdr_crc_ok		: boolean;
 	begin
 		if rising_edge(clk_i) then
 
@@ -238,8 +242,10 @@ begin
 						state		<= S_HEADER;
 						step_cnt	<= (others => '0');
 						fcs_crc		<= (others => '1');
+						hdr_crc8	<= x"FF";
 						header_ok	<= '1';
 						eth_ok		<= '1';
+						hdr_meta_ok	<= '1';
 						frame_assm	<= '0';
 					elsif rxd_r /= "01" then
 						state <= S_IDLE;
@@ -257,24 +263,41 @@ begin
 						end if;
 					else
 					fcs_crc		<= crc32_d2(fcs_crc, rxd_r);
+					if step_cnt >= 64 and step_cnt <= 83 then	-- octets 16..20 covered by header CRC-8
+						hdr_crc8 <= crc8_d2(hdr_crc8, rxd_r);
+					end if;
 					hdr_shift	<= rxd_r & hdr_shift(7 downto 2);
 					step_cnt	<= step_cnt + 1;
 					if step_cnt(1 downto 0) = "11" then		-- octet complete: rxd_r & hdr_shift(7..2)
+						hdr_octet := rxd_r & hdr_shift(7 downto 2);
 						case to_integer(step_cnt(6 downto 2)) is
-							when 12 => if rxd_r & hdr_shift(7 downto 2) /= x"88" then header_ok <= '0'; eth_ok <= '0'; end if;
-							when 13 => if rxd_r & hdr_shift(7 downto 2) /= x"DD" then header_ok <= '0'; eth_ok <= '0'; end if;
-							when 14 => if rxd_r & hdr_shift(7 downto 2) /= x"01" then header_ok <= '0'; eth_ok <= '0'; end if;
-							when 15 => hdr_user <= rxd_r & hdr_shift(7 downto 2);
-							when 17 =>						-- frame type / flags
-								if (rxd_r & hdr_shift(7 downto 2)) = x"11" then
+							when 12 => if hdr_octet /= x"88" then header_ok <= '0'; eth_ok <= '0'; end if;
+							when 13 => if hdr_octet /= x"DD" then header_ok <= '0'; eth_ok <= '0'; end if;
+							when 14 => if hdr_octet /= x"01" then header_ok <= '0'; eth_ok <= '0'; end if;
+							when 15 => hdr_user <= hdr_octet;
+							when 16 =>						-- protocol version 3.1
+								if hdr_octet /= x"31" then
+									header_ok <= '0';
+									hdr_meta_ok <= '0';
+								end if;
+							when 17 =>						-- frame type / flags (0x01 normal, 0x11 ASSM)
+								if hdr_octet = x"11" then
 									frame_assm <= '1';
+								elsif hdr_octet /= x"01" then
+									header_ok <= '0';
+									hdr_meta_ok <= '0';
 								end if;
 							when 18 =>						-- audio format must match fs_mode
-								hdr_fmt <= rxd_r & hdr_shift(7 downto 2);
-								if (fs96_i = '1' and (rxd_r & hdr_shift(7 downto 2)) /= FMT_96K) or
-								   (fs96_i = '0' and fs48_i = '1' and (rxd_r & hdr_shift(7 downto 2)) /= FMT_48K) or
-								   (fs48_i = '0' and (rxd_r & hdr_shift(7 downto 2)) /= FMT_44K1) then
+								hdr_fmt <= hdr_octet;
+								if (fs96_i = '1' and hdr_octet /= FMT_96K) or
+								   (fs96_i = '0' and fs48_i = '1' and hdr_octet /= FMT_48K) or
+								   (fs48_i = '0' and hdr_octet /= FMT_44K1) then
 									header_ok <= '0';
+								end if;
+							when 19 | 20 =>					-- structure / reserved octets must be 0x00
+								if hdr_octet /= x"00" then
+									header_ok <= '0';
+									hdr_meta_ok <= '0';
 								end if;
 							when others => null;
 						end case;
@@ -310,17 +333,18 @@ begin
 
 					if step_cnt = 87 then
 						step_cnt <= (others => '0');
+						hdr_crc_ok := (hdr_crc8 = (rxd_r & hdr_shift(7 downto 2)));
 						if eth_ok = '1' then
 							fmt_o <= hdr_fmt;
-							-- step 87 completes octet 21 (the format CRC-8): rxd_r & hdr_shift(7 downto 2)
-							if fmt_crc(hdr_fmt, frame_assm) = (rxd_r & hdr_shift(7 downto 2)) and
+							-- step 87 completes octet 21 (the header CRC-8 over octets 16..20)
+							if hdr_crc_ok and hdr_meta_ok = '1' and
 							   (hdr_fmt = FMT_44K1 or hdr_fmt = FMT_48K or hdr_fmt = FMT_96K) then
 								fmt_valid_o <= '1';
 							else
 								fmt_bad_o <= '1';
 							end if;
 						end if;
-						if header_ok = '0' then
+						if header_ok = '0' or not hdr_crc_ok then
 							state <= S_SKIP;
 						else
 							state <= S_PAYLOAD;

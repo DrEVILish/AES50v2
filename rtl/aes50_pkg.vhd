@@ -87,6 +87,9 @@ package aes50_pkg is
 	-- Ethernet CRC32 (reflected, poly 0xEDB88320), two bits per call, d(0) first
 	function crc32_d2(crc : std_logic_vector(31 downto 0); d : std_logic_vector(1 downto 0)) return std_logic_vector;
 
+	-- AES50 header CRC-8 over octets 16..20 (poly 0x07, init 0xFF, LSB-first dibit input)
+	function crc8_d2(crc : std_logic_vector(7 downto 0); d : std_logic_vector(1 downto 0)) return std_logic_vector;
+
 	-- idle pattern of the aux channel: delimiters "0 111111111 0", bit phase 0..10
 	function aux_idle_bit(ph : unsigned(3 downto 0)) return std_logic;
 
@@ -213,6 +216,21 @@ package body aes50_pkg is
 		for i in 0 to 1 loop
 			fb := c(0) xor d(i);
 			c  := '0' & c(31 downto 1);
+			if fb = '1' then
+				c := c xor POLY;
+			end if;
+		end loop;
+		return c;
+	end function;
+
+	function crc8_d2(crc : std_logic_vector(7 downto 0); d : std_logic_vector(1 downto 0)) return std_logic_vector is
+		constant POLY	: std_logic_vector(7 downto 0) := x"07";
+		variable c		: std_logic_vector(7 downto 0) := crc;
+		variable fb		: std_logic;
+	begin
+		for i in 0 to 1 loop
+			fb := c(7) xor d(i);
+			c  := c(6 downto 0) & '0';
 			if fb = '1' then
 				c := c xor POLY;
 			end if;
