@@ -206,6 +206,7 @@ architecture rtl of aes50_rx_deframer is
 	signal frame_fec_uncorr		: std_logic;
 	signal drain_fcs_full_ok	: std_logic;
 	signal drain_fcs_short_ok	: std_logic;
+	signal drain_short_bypass	: std_logic;
 	signal drain_blk_complete	: std_logic;
 	signal drain_hdr_user		: std_logic_vector(7 downto 0);
 
@@ -578,11 +579,22 @@ begin
 						end if;
 						if block_idx = 31 then
 							if G_FEC_ENABLE then
-								-- launch SECDED correction & unpack drain for the completed row
-								for k in 0 to 4 loop
-									drain_syn_p(k) <= not v_syn_p(k);
-								end loop;
-								drain_syn_g			<= not v_syn_g;
+								-- launch SECDED correction & unpack drain for the completed row.
+								-- On a v1-style short frame, row 10 block 31 is the Ethernet FCS (not global parity),
+								-- so zero the syndromes for row 10 when the short-frame FCS already matched.
+								if row_idx = C_ROWS_PER_FRAME - 1 and short_ok = '1' and rxd_r = not crc30(1 downto 0) then
+									for k in 0 to 4 loop
+										drain_syn_p(k) <= (others => '0');
+									end loop;
+									drain_syn_g			<= (others => '0');
+									drain_short_bypass	<= '1';
+								else
+									for k in 0 to 4 loop
+										drain_syn_p(k) <= not v_syn_p(k);
+									end loop;
+									drain_syn_g			<= not v_syn_g;
+									drain_short_bypass	<= '0';
+								end if;
 								drain_active		<= '1';
 								drain_prefetch		<= '1';
 								drain_bank			<= row_idx(0);
@@ -851,7 +863,7 @@ begin
 			if G_FEC_ENABLE and drain_finishing = '1' and aux_wr_left = 0 then
 				drain_finishing <= '0';
 				fec_recovered := (drain_fcs_full_ok = '0') and (drain_fcs_short_ok = '0') and
-								 (frame_fec_uncorr = '0');
+								 (frame_fec_uncorr = '0') and (drain_short_bypass = '0');
 				frame_good := (drain_fcs_full_ok = '1') or (drain_fcs_short_ok = '1') or fec_recovered;
 				if frame_good then
 					frame_ok_o <= '1';
@@ -930,6 +942,7 @@ begin
 				drain_active		<= '0';
 				drain_prefetch		<= '0';
 				drain_finishing		<= '0';
+				drain_short_bypass	<= '0';
 				frame_fec_corr		<= '0';
 				frame_fec_uncorr	<= '0';
 			end if;
