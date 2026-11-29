@@ -110,7 +110,7 @@ architecture rtl of eval_aes50_top is
 	
 	--other internal signals
 	signal aes_ok			: std_logic;
-	signal pll_mult_value 	: integer;
+	signal pll_mult_value 	: natural;
 	signal pll_init_busy 	: std_logic;
 	
 	--tdm internal signals
