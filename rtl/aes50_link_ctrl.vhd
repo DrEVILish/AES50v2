@@ -70,6 +70,7 @@ architecture rtl of aes50_link_ctrl is
 	signal rx_dv_watchdog	: natural range 0 to 20000;
 	signal clk_ok_cnt		: natural range 0 to 1000000;	-- how long both sync pairs are active
 	signal pll_lock_sync : std_logic_vector(1 downto 0) := "11";
+	signal sync_pairs_ok	: std_logic;
 	signal clock_ok			: std_logic;
 
 	-- MDI / MDI-X selection
@@ -93,6 +94,7 @@ begin
 				clk_a_watchdog		<= 0;
 				clk_b_watchdog		<= 0;
 				rx_dv_watchdog		<= 0;
+				sync_pairs_ok		<= '0';
 				clock_ok			<= '0';
 				clock_health_good_o	<= '0';
 				rx_ok_o				<= '0';
@@ -119,6 +121,12 @@ begin
 					clk_b_watchdog <= clk_b_watchdog - 1;
 				end if;
 
+				if clk_a_watchdog > 0 and clk_b_watchdog > 0 then
+					sync_pairs_ok <= '1';
+				else
+					sync_pairs_ok <= '0';
+				end if;
+
 				if clk_a_watchdog > 0 and clk_b_watchdog > 0 and pll_lock_sync(1) = '0' then
 					clock_ok <= '1';
 				else
@@ -143,15 +151,16 @@ begin
 				end if;
 				if rx_dv_watchdog > 0 then rx_ok_o <= '1'; else rx_ok_o <= '0'; end if;
 
-				-- MDI/MDI-X: pseudo random toggling every 1 ms until sync is detected
+				-- MDI/MDI-X: pseudo random toggling every 1 ms until both sync pairs are active
+				-- (do not wait for PLL lock: flipping mdix while the PLL is locking interrupts clk_to_pll_o)
 				if mdix_timer_cnt > 0 then
 					mdix_timer_cnt <= mdix_timer_cnt - 1;
 				else
 					lfsr		<= lfsr(9 downto 0) & (lfsr(8) xor lfsr(10));
 					mdix_timer_cnt	<= mdix_timer_1ms_i;
-					if mdix = '0' and lfsr(10) = '1' and clock_ok = '0' then
+					if mdix = '0' and lfsr(10) = '1' and sync_pairs_ok = '0' then
 						mdix <= '1';
-					elsif mdix = '1' and lfsr(10) = '0' and clock_ok = '0' then
+					elsif mdix = '1' and lfsr(10) = '0' and sync_pairs_ok = '0' then
 						mdix <= '0';
 					end if;
 				end if;
