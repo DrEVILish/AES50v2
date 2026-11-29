@@ -421,6 +421,8 @@ begin
 			end if;
 
 			if core_rst = '1' then
+				sq_sync				<= (others => '0');
+				assm_sync			<= (others => '0');
 				half				<= '0';
 				frames_since_assm	<= (others => '0');
 				assm_pending		<= '0';

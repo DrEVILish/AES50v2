@@ -297,8 +297,9 @@ begin
 					end if;
 					tx_ram_data_o <= tdm_in_shift(line);
 				end if;
-				-- last write of the block: publish base address and ASSM flag
-				if line = 5 and slot = 7 and tx_frame_in_block = last_frame_idx(fs48_i) then
+				-- last write of the block: publish base address and ASSM flag (2 BCLKs before toggle)
+				if ((i2s_i = '0' and line = 5 and slot = 7) or (i2s_i = '1' and line = 5 and slot = 1)) and
+				   tx_frame_in_block = last_frame_idx(fs48_i) then
 					tx_base_o <= tx_block_addr;
 					if fs48_i = '1' then
 						if tx_block_cnt(9 downto 0) = 0 then tx_assm_o <= '1'; else tx_assm_o <= '0'; end if;
@@ -314,13 +315,7 @@ begin
 			-- block complete (I2S: end of the right channel of the last frame)
 			if i2s_i = '1' and slot_bit = 31 and slot = 1 and cap_pos = 63 and tx_active = '1' and
 			   tx_frame_in_block = last_frame_idx(fs48_i) then
-				tx_base_o		<= tx_block_addr;
-				tx_blk_toggle	<= not tx_blk_toggle;
-				if (fs48_i = '1' and tx_block_cnt(9 downto 0) = 0) or (fs48_i = '0' and tx_block_cnt = 0) then
-					tx_assm_o <= '1';
-				else
-					tx_assm_o <= '0';
-				end if;
+				tx_blk_toggle <= not tx_blk_toggle;
 			end if;
 
 			-- aux words received over TDM (line 6), stored by their word index
@@ -430,12 +425,17 @@ begin
 			end if;
 
 			if rst_i = '1' then
+				tx_en_sync			<= (others => '0');
+				assm_sync			<= (others => '0');
+				rx_blk_sync			<= (others => '0');
 				bit_pos				<= (others => '0');
 				framed				<= '0';
 				frames_since_assm	<= (others => '0');
 				assm_pending		<= '0';
 				tx_aligned			<= '0';
 				tx_active			<= '0';
+				tx_frame_in_block	<= (others => '0');
+				tx_block_cnt		<= (others => '0');
 				tx_frame_addr		<= (others => '0');
 				tx_blk_toggle		<= '0';
 				tx_aux_page			<= (others => '0');

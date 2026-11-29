@@ -470,6 +470,10 @@ begin
 				uart_aux_rpage	<= '0';
 				tx_started		<= '0';
 			end if;
+			if core_rst = '1' then
+				tx_blk_sync		<= (others => '0');
+				tdm_aux_sync	<= (others => '0');
+			end if;
 		end if;
 	end process;
 

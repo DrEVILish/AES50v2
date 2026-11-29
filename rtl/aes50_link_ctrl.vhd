@@ -89,6 +89,9 @@ begin
 			pll_lock_sync <= pll_lock_sync(0) & pll_lock_n_i;
 			if rst_i = '1' then
 				pll_lock_sync <= "11";
+				clk_a_samples		<= (others => '0');
+				clk_b_samples		<= (others => '0');
+				rx_dv_samples		<= (others => '0');
 				ref625_phase		<= (others => '0');
 				clk625_o			<= '0';
 				clk_a_watchdog		<= 0;
