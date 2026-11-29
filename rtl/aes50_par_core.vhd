@@ -537,7 +537,7 @@ begin
 			-- aux
 			-- aux: the RAM reads the next unread word every clock (rxa_raddr follows the pointer), so a read
 			-- (aux_rx_rd_i) finds its word on the RAM output in the next clock and moves the pointer on
-			if aux_rx_rd_i = '1' and sa_left /= 0 and blk_done = '0' then
+			if aux_rx_rd_i = '1' and sa_left /= 0 and not (blk_done = '1' and blk_ok = '1') then
 				if sa_j = 0 then sa_f <= '1'; else sa_f <= '0'; end if;
 				sa_j		<= sa_j + 1;
 				sa_left		<= sa_left - 1;
