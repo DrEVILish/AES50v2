@@ -202,7 +202,6 @@ architecture rtl of aes50_rx_deframer is
 	signal drain_ch_ofs			: unsigned(G_AW - 1 downto 0);
 	signal drain_synced			: std_logic;
 	signal frame_aux_start		: unsigned(6 downto 0);
-	signal frame_fec_corr		: std_logic;
 	signal frame_fec_uncorr		: std_logic;
 	signal drain_fcs_full_ok	: std_logic;
 	signal drain_fcs_short_ok	: std_logic;
@@ -221,12 +220,6 @@ architecture rtl of aes50_rx_deframer is
 		end case;
 	end function;
 
-
-	function mul48(s : unsigned(3 downto 0)) return unsigned is
-		variable v : unsigned(G_AW + 5 downto 0) := resize(s, G_AW + 6);
-	begin
-		return resize(shift_left(v, 5) + shift_left(v, 4), G_AW);
-	end function;
 
 	-- shift one received bit into the sample pair if it is an audio bit
 	-- (stream index n: even = channel a, odd = channel b, >= 48 = U/C/M/pad)
@@ -322,7 +315,11 @@ begin
 				-- ------------------------------------------------------------
 				when S_IDLE =>
 					if rx_dv_r = '1' and rxd_r = "01" then
-						state <= S_PREAMBLE;
+						if G_FEC_ENABLE and (drain_active = '1' or drain_finishing = '1') then
+							state <= S_SKIP;
+						else
+							state <= S_PREAMBLE;
+						end if;
 					end if;
 
 				when S_PREAMBLE =>
@@ -605,14 +602,13 @@ begin
 								drain_bit0_idx		<= chunk_index(row_bit, fs48_i);
 								drain_bit1_idx		<= chunk_index(row_bit + 1, fs48_i);
 								drain_use_pair1		<= '0';
-								drain_row_addr		<= block_base + mul48(row_sample);
+								drain_row_addr		<= block_base + mul48(row_sample, G_AW);
 								drain_ch_ofs		<= (others => '0');
 								drain_synced		<= synced;
 								row_buf_raddr		<= row_idx(0) & "00000";
 								ctx_rd_lc			<= (others => '0');
 								if row_idx = 0 then
 									aux_word_addr		<= frame_aux_start;
-									frame_fec_corr		<= '0';
 									frame_fec_uncorr	<= '0';
 								end if;
 								if row_idx = C_ROWS_PER_FRAME - 1 then
@@ -772,9 +768,6 @@ begin
 						if (g0 = '0' and s0 /= 0) or (g1 = '0' and s1 /= 0) then
 							frame_fec_uncorr <= '1';
 						end if;
-						if g0 = '1' or g1 = '1' then
-							frame_fec_corr <= '1';
-						end if;
 					end if;
 
 					-- apply single-bit correction if syndrome points to this block
@@ -927,7 +920,7 @@ begin
 				aux_wr_left		<= aux_wr_left - 1;
 			end if;
 
-			row_addr <= block_base + mul48(row_sample);
+			row_addr <= block_base + mul48(row_sample, G_AW);
 
 			if rst_i = '1' then
 				state				<= S_IDLE;
@@ -943,7 +936,6 @@ begin
 				drain_prefetch		<= '0';
 				drain_finishing		<= '0';
 				drain_short_bypass	<= '0';
-				frame_fec_corr		<= '0';
 				frame_fec_uncorr	<= '0';
 			end if;
 		end if;

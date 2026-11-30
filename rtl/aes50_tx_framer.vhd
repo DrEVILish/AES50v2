@@ -164,13 +164,6 @@ architecture rtl of aes50_tx_framer is
 		return r;
 	end function;
 
-	-- 48 * s, address arithmetic modulo the RAM size
-	function mul48(s : unsigned(3 downto 0)) return unsigned is
-		variable v : unsigned(G_AW + 5 downto 0) := resize(s, G_AW + 6);
-	begin
-		return resize(shift_left(v, 5) + shift_left(v, 4), G_AW);
-	end function;
-
 	-- phase of the 11-bit idle pattern, advanced by n
 	function phase_add(ph : unsigned(3 downto 0); n : natural) return unsigned is
 		variable v : natural := to_integer(ph) + n;
@@ -470,8 +463,8 @@ begin
 				end case;
 			end if;
 
-			row_addr		<= block_base + mul48(row_sample);
-			next_row_addr	<= block_base + mul48(next_row_sample);
+			row_addr		<= block_base + mul48(row_sample, G_AW);
+			next_row_addr	<= block_base + mul48(next_row_sample, G_AW);
 
 			-- ----------------------------------------------------------------
 			-- aux bits of a row: 4 words from the aux RAM or 64 idle bits,

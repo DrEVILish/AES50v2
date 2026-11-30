@@ -38,7 +38,8 @@ entity aes50_top is
 		G_FSYNC_DELAY		: natural := 0;			-- TDM: 0 = MSB with the WCLK edge, 1 = one BCLK later
 		G_TX_LEAD_ADJ		: integer := 0;			-- TX block alignment against the ASSM (frames)
 		G_SIM_ASSM_SAMPLES	: natural := 2048;		-- simulation only: shorter ASSM period
-		G_FEC_ENABLE		: boolean := false		-- true: AES50-2011 row-level SECDED FEC on RX
+		G_FEC_ENABLE		: boolean := false;		-- true: AES50-2011 row-level SECDED FEC on RX
+		G_STRICT_ASSM_PAIR	: boolean := false		-- true: require short (6/16) -> long (10/16) ASSM pulse pair
 	);
 	port (
 		--clk and reset
@@ -91,6 +92,9 @@ entity aes50_top is
 
 		--aes health signal
 		aes_ok_o							: out std_logic;
+		rx_blk_drop_o						: out std_logic;
+		rx_fec_corr_o						: out std_logic;
+		rx_fec_uncorr_o						: out std_logic;
 
 		--debug signals
 		dbg_o								: out std_logic_vector(7 downto 0);
@@ -131,7 +135,8 @@ begin
 			G_FSYNC_DELAY => G_FSYNC_DELAY,
 			G_TX_LEAD_ADJ => G_TX_LEAD_ADJ,
 			G_SIM_ASSM_SAMPLES => G_SIM_ASSM_SAMPLES,
-			G_FEC_ENABLE => G_FEC_ENABLE)
+			G_FEC_ENABLE => G_FEC_ENABLE,
+			G_STRICT_ASSM_PAIR => G_STRICT_ASSM_PAIR)
 		port map (
 			clk50_i => clk50_i,
 			rst_i => rst_i,
@@ -167,6 +172,9 @@ begin
 			i2s_i => i2s_i,
 			i2s_o => i2s_o,
 			aes_ok_o => aes_ok_o,
+			rx_blk_drop_o => rx_blk_drop_o,
+			rx_fec_corr_o => rx_fec_corr_o,
+			rx_fec_uncorr_o => rx_fec_uncorr_o,
 			dbg_o => dbg_o,
 			uart_o => uart_o,
 			uart_overflow_o => uart_overflow_o,

@@ -59,7 +59,8 @@ entity aes50_core is
 		G_FSYNC_DELAY		: natural := 0;			-- TDM: 0 = MSB with the WCLK edge, 1 = one BCLK later
 		G_TX_LEAD_ADJ		: integer := 0;			-- TX block alignment against the ASSM (frames)
 		G_SIM_ASSM_SAMPLES	: natural := 2048;		-- simulation only: shorter ASSM period
-		G_FEC_ENABLE		: boolean := false		-- true: AES50-2011 row-level SECDED FEC on RX
+		G_FEC_ENABLE		: boolean := false;		-- true: AES50-2011 row-level SECDED FEC on RX
+		G_STRICT_ASSM_PAIR	: boolean := false		-- true: require short (6/16) -> long (10/16) ASSM pulse pair
 	);
 	port (
 		--clk and reset
@@ -358,7 +359,7 @@ begin
 
 	-- ================================================================ audio clock domain
 	u_clk : entity work.aes50_clk_audio
-		generic map (G_ASSM_SAMPLES => G_SIM_ASSM_SAMPLES)
+		generic map (G_ASSM_SAMPLES => G_SIM_ASSM_SAMPLES, G_STRICT_ASSM_PAIR => G_STRICT_ASSM_PAIR)
 		port map (
 			clk_i => clk_1024xfs_from_pll_i, rst_i => audio_rst,
 			sys_mode_i => sys_mode_i, i2s_i => i2s_mode,

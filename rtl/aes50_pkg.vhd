@@ -93,6 +93,9 @@ package aes50_pkg is
 	-- idle pattern of the aux channel: delimiters "0 111111111 0", bit phase 0..10
 	function aux_idle_bit(ph : unsigned(3 downto 0)) return std_logic;
 
+	-- 48 * s, address arithmetic modulo 2**aw
+	function mul48(s : unsigned(3 downto 0); aw : natural) return unsigned;
+
 end package;
 
 package body aes50_pkg is
@@ -245,6 +248,12 @@ package body aes50_pkg is
 		else
 			return '1';
 		end if;
+	end function;
+
+	function mul48(s : unsigned(3 downto 0); aw : natural) return unsigned is
+		variable v : unsigned(aw + 5 downto 0) := resize(s, aw + 6);
+	begin
+		return resize(shift_left(v, 5) + shift_left(v, 4), aw);
 	end function;
 
 end package body;

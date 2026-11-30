@@ -101,6 +101,8 @@ end eval_aes50_top;
 architecture rtl of eval_aes50_top is
 
 	--variables for clean reset generation
+	signal ext_rst_raw	: std_logic;
+	signal ext_rst_sync	: std_logic_vector(1 downto 0) := "11";
 	signal reset 		: std_logic;
 	signal reset_cnt 	: natural range 0 to 1023;
 	
@@ -112,6 +114,8 @@ architecture rtl of eval_aes50_top is
 	signal aes_ok			: std_logic;
 	signal pll_mult_value 	: natural;
 	signal pll_init_busy 	: std_logic;
+	signal pll_init_error	: std_logic;
+	signal dbg_int			: std_logic_vector(7 downto 0);
 	
 	--tdm internal signals
 	signal tdm8_i2s_mode    : std_logic;
@@ -122,19 +126,29 @@ begin
 	--static assignments
 	CLK_50M_OUT_HI <= '1';
 	CLK_50M_OUT_LO <= '0';	
-	AES50_GOOD <= aes_ok;
+	AES50_GOOD <= aes_ok and not pll_init_error;
+	FPGA_DEBUG <= dbg_int when pll_init_error = '0' else x"FF";
 	
 	
 	
 	TDM_OUT <= tdm_int_o when (tdm8_i2s_mode = '0') else ("000000"&i2s_int_o);
 	
-	 
+	--synchronize asynchronous external reset and PLL lock into CLK_50M
+	ext_rst_raw <= (not LOGIC_PLL_LOCK) or LOGIC_RESET;
+	process (CLK_50M, ext_rst_raw)
+	begin
+		if ext_rst_raw = '1' then
+			ext_rst_sync <= "11";
+		elsif rising_edge(CLK_50M) then
+			ext_rst_sync <= ext_rst_sync(0) & '0';
+		end if;
+	end process;
 	
 	--reset generator & system-cfg / fs-mode input latching
 	process (CLK_50M)
 	begin
 		if (rising_edge(CLK_50M)) then
-			if (LOGIC_PLL_LOCK='0' or LOGIC_RESET = '1') then
+			if (ext_rst_sync(1) = '1') then
 			
 				--if any reset condition is triggered, we'll apply the actual logic reset for 1024 cycles
 				--our internal reset is active-high				
@@ -233,7 +247,7 @@ begin
 			
 			aes_ok_o								=> aes_ok,			
 							
-			dbg_o									=> FPGA_DEBUG,
+			dbg_o									=> dbg_int,
 			
             uart_o                                  => I2S_TDM_SEL_UART_OUT_OUT,
 			uart_i									=> UART_IN,
@@ -266,6 +280,7 @@ begin
 			rst_i 						=> reset,
 			pll_mult_value_i 			=> pll_mult_value,
 			cs2x00_init_busy_o 			=> pll_init_busy,
+			cs2x00_init_error_o			=> pll_init_error,
 			sda_i      					=> I2C_SDA_IN,                   
 			scl_i      					=> I2C_SCL_IN,
 			sda_en_o					=> I2C_SDA_OE, 

@@ -140,7 +140,6 @@ architecture rtl of aes50_tdm_serdes is
 	constant GRID_CNT0_48		: natural := (1024 - (GRID_E / 6) mod 1024) mod 1024;
 	constant GRID_FIB0_44		: natural := 11 - 1 - (GRID_E mod 11);
 	constant GRID_CNT0_44		: natural := (2048 - (GRID_E / 11) mod 2048) mod 2048;
-	signal frames_since_assm	: unsigned(10 downto 0);
 	signal assm_pending			: std_logic;
 	signal tx_aligned			: std_logic;				-- ASSM seen while enabled, grid is anchored
 	signal tx_active			: std_logic;				-- blocks are being formed
@@ -254,7 +253,6 @@ begin
 				assm_pending <= '1';
 			end if;
 			if frame_start then
-				frames_since_assm <= frames_since_assm + 1;
 				-- TX: continuous block grid; start on the next aligned boundary once anchored
 				if tx_frame_in_block = last_frame_idx(fs48_i) then
 					tx_frame_in_block	<= (others => '0');
@@ -273,7 +271,6 @@ begin
 				end if;
 				if assm_pending = '1' then					-- this frame is the ASSM frame
 					assm_pending		<= '0';
-					frames_since_assm	<= (others => '0');
 					if tx_en_sync(1) = '1' and framed = '1' then
 						tx_aligned <= '1';
 					end if;
@@ -443,7 +440,6 @@ begin
 				rx_blk_sync			<= (others => '0');
 				bit_pos				<= (others => '0');
 				framed				<= '0';
-				frames_since_assm	<= (others => '0');
 				assm_pending		<= '0';
 				tx_aligned			<= '0';
 				tx_active			<= '0';

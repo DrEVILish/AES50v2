@@ -51,7 +51,8 @@ entity aes50_par_core is
 		-- aux RAM words per page (TX and RX, two pages each). A page holds one block's 44 aux words plus the RX
 		-- read-ahead word, so it must be > 44; 128 (256-word RAMs) is the original size, 48 is enough at 48k / 96k.
 		G_AUX_WORDS_PER_PAGE	: positive := 128;
-		G_FEC_ENABLE			: boolean := false		-- true: AES50-2011 row-level SECDED FEC on RX
+		G_FEC_ENABLE			: boolean := false;		-- true: AES50-2011 row-level SECDED FEC on RX
+		G_STRICT_ASSM_PAIR		: boolean := false		-- true: require short (6/16) -> long (10/16) ASSM pulse pair
 	);
 	port (
 		clk50_i					: in  std_logic;
@@ -173,7 +174,6 @@ architecture rtl of aes50_par_core is
 	constant GRID_FIB0	: natural := block_frames('1') - 1 - GRID_E mod block_frames('1');
 	constant GRID_CNT0	: natural := (1024 - (GRID_E / block_frames('1')) mod 1024) mod 1024;
 	signal half				: std_logic;			-- 96k: the second period of the frame period
-	signal frames_since_assm: unsigned(10 downto 0);
 	signal assm_pending		: std_logic;
 	signal tx_active		: std_logic;
 	signal tx_frame_in_block: unsigned(2 downto 0);
@@ -301,7 +301,7 @@ begin
 					clk625     when (sys_mode_i = "01" and core_rst = '0') else '0';
 
 	u_clk : entity work.aes50_clk_audio
-		generic map (G_ASSM_SAMPLES => G_ASSM_FRAMES, G_ASSM_INIT => G_ASSM_INIT)
+		generic map (G_ASSM_SAMPLES => G_ASSM_FRAMES, G_ASSM_INIT => G_ASSM_INIT, G_STRICT_ASSM_PAIR => G_STRICT_ASSM_PAIR)
 		port map (
 			clk_i => clk_1024xfs_from_pll_i, rst_i => audio_rst,
 			sys_mode_i => sys_mode_i, i2s_i => '0',
@@ -346,7 +346,6 @@ begin
 			end if;
 			if frame_start then
 				half <= '0';
-				frames_since_assm <= frames_since_assm + 1;
 				-- the block grid runs all the time; blocks are only formed and sent while tx_active
 				if tx_frame_in_block = block_frames('1') - 1 then			-- the block ends with this period
 					tx_frame_in_block	<= (others => '0');
@@ -381,7 +380,6 @@ begin
 				end if;
 				if assm_pending = '1' then
 					assm_pending		<= '0';
-					frames_since_assm	<= (others => '0');
 					grid_ok				<= clock_ok;
 					if tx_active = '0' then
 						-- (re)anchor the grid: the block with the ASSM flag ends on the next ASSM (GRID_FIB0 / GRID_CNT0)
@@ -424,15 +422,18 @@ begin
 				sq_sync				<= (others => '0');
 				assm_sync			<= (others => '0');
 				half				<= '0';
-				frames_since_assm	<= (others => '0');
 				assm_pending		<= '0';
 				grid_ok				<= '0';
 				tx_active			<= '0';
+				tx_frame_in_block	<= (others => '0');
+				tx_block_cnt		<= (others => '0');
 				tx_frame_addr		<= (others => '0');
+				tx_block_addr		<= (others => '0');
 				fill_busy			<= '0';
 				ready				<= '0';
 				ready_page			<= '0';
 				fill_page			<= '0';
+				send_page			<= '0';
 			end if;
 		end if;
 	end process;
