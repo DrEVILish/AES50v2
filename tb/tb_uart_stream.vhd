@@ -19,6 +19,7 @@ architecture sim of tb_uart_stream is
  signal uart_out, decoded : std_logic;
  signal byte : std_logic_vector(7 downto 0);
  signal received, drops : natural := 0;
+ signal dec_bit_time : natural range 0 to 65535 := 32;
  signal bit_time : natural range 0 to 65535 := 16;
  signal tx_start, tx_busy, tx_pin, rx_valid : std_logic := '0';
  signal fwr : std_logic := '0';
@@ -33,7 +34,7 @@ begin
  aux_we_o => awe, aux_addr_o => addr, aux_data_o => word, done_o => done, overflow_o => overflow);
  dec : entity work.aes50_aux_uart_dec
  port map(clk_i => clk, rst_i => rst, aux_we_i => dec_we, aux_data_i => dec_word,
- aux_start_i => aux_start, clks_per_bit_i => 32, uart_o => uart_out);
+ aux_start_i => aux_start, clks_per_bit_i => dec_bit_time, uart_o => uart_out);
  rx : entity work.aes50_uart_rx
  port map(clk_i => clk, rx_i => uart_out, clks_per_bit_i => 32, valid_o => decoded, data_o => byte);
  zero_tx : entity work.aes50_uart_tx
@@ -103,8 +104,21 @@ begin
  assert tx_busy = '0' and tx_pin = '1' and rx_valid = '0' report "zero bit time not disabled" severity failure;
  bit_time <= 16; clocks(5); tx_start <= '1'; clocks(1); tx_start <= '0'; clocks(200);
  assert tx_busy = '0' report "UART did not recover after enable" severity failure;
- write(output, string'("PASS tb_uart_stream: 80 ordered bytes, continuous input, idle tail, FIFO overflow and zero bit time") & LF);
+ -- Decoder must not stall when bytes arrive while clks_per_bit_i = 0, and must drain them once re-enabled.
+ dec_bit_time <= 0; clocks(5);
+ for b in 80 to 83 loop
+  data := std_logic_vector(to_unsigned(b, 8));
+  serial <= '0'; clocks(32);
+  for k in 0 to 7 loop serial <= data(k); clocks(32); end loop;
+  serial <= '1'; clocks(32);
+ end loop;
+ clocks(10000);
+ assert received = 80 report "decoder transmitted while clks_per_bit_i = 0" severity failure;
+ dec_bit_time <= 32;
+ clocks(500000);
+ assert received = 84 report "decoder stalled after clks_per_bit_i = 0" severity failure;
+ write(output, string'("PASS tb_uart_stream: 80 ordered bytes, continuous input, idle tail, FIFO overflow, zero bit time and decoder zero-baud recovery") & LF);
  std.env.stop; wait;
  end process;
- process begin wait for 20 ms; assert false report "timeout" severity failure; end process;
+ process begin wait for 40 ms; assert false report "timeout" severity failure; end process;
 end;

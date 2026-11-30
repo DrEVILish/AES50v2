@@ -78,9 +78,23 @@ architecture rtl of aes50_i2c_master is
   signal bit_cnt       : natural range 0 to 7 := 7;      --tracks bit number in transaction
   signal stretch       : std_logic := '0';               --identifies if slave is stretching scl
   signal data_clk_m : std_logic;
+  signal scl_sync      : std_logic_vector(1 downto 0) := "11"; --2-FF synchronizer for scl_i
+  signal sda_sync      : std_logic_vector(1 downto 0) := "11"; --2-FF synchronizer for sda_i
   
   
 begin
+
+  --synchronize asynchronous open-drain I2C inputs to clk_i
+  process(clk_i, rst_n_i)
+  begin
+    if(rst_n_i = '0') then
+      scl_sync <= "11";
+      sda_sync <= "11";
+    elsif(rising_edge(clk_i)) then
+      scl_sync <= scl_sync(0) & scl_i;
+      sda_sync <= sda_sync(0) & sda_i;
+    end if;
+  end process;
 
   --generate the timing for the bus clock (scl_clk) and the data clock (data_clk)
   process(clk_i, rst_n_i)
@@ -104,7 +118,7 @@ begin
           data_clk <= '1';
         elsif count < divider*3 then  --third 1/4 cycle of clocking
           scl_clk <= '1';                 --release scl
-          if(scl_i = '0') then              --detect if slave is stretching clock
+          if(scl_sync(1) = '0') then        --detect if slave is stretching clock
             stretch <= '1';
           else
             stretch <= '0';
@@ -234,13 +248,13 @@ begin
               ack_error_bfr <= '0';                     --reset acknowledge error output
             end if;
           when slv_ack1 =>                          --receiving slave acknowledge (command)
-            if(sda_i /= '0' or ack_error_bfr = '1') then  --no-acknowledge or previous no-acknowledge
+            if(sda_sync(1) /= '0' or ack_error_bfr = '1') then  --no-acknowledge or previous no-acknowledge
               ack_error_bfr <= '1';                     --set error output if no-acknowledge
             end if;
           when rd =>                                --receiving slave data
-            data_rx(bit_cnt) <= sda_i;                --receive current slave data bit
+            data_rx(bit_cnt) <= sda_sync(1);          --receive current slave data bit
           when slv_ack2 =>                          --receiving slave acknowledge (write)
-            if(sda_i /= '0' or ack_error_bfr = '1') then  --no-acknowledge or previous no-acknowledge
+            if(sda_sync(1) /= '0' or ack_error_bfr = '1') then  --no-acknowledge or previous no-acknowledge
               ack_error_bfr <= '1';                     --set error output if no-acknowledge
             end if;
           when stop =>

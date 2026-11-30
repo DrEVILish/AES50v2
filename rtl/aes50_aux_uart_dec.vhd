@@ -214,19 +214,23 @@ begin
 			tx_start	<= '0';
 			case tx_step is
 				when 0 =>
-					if out_empty = '0' and tx_busy = '0' then
+					if out_empty = '0' and tx_busy = '0' and clks_per_bit_i /= 0 then
 						out_rd	<= '1';
 						tx_step	<= 1;
 					end if;
 				when 1 =>
 					tx_step <= 2;
 				when 2 =>							-- out_data is the byte read in step 0
-					tx_byte		<= out_data;
-					tx_start	<= '1';
-					tx_step		<= 3;
+					tx_byte <= out_data;
+					if clks_per_bit_i /= 0 then
+						tx_start	<= '1';
+						tx_step		<= 3;
+					end if;
 				when 3 =>							-- wait until the transmitter took it
 					if tx_busy = '1' then
 						tx_step <= 0;
+					elsif clks_per_bit_i /= 0 then
+						tx_start <= '1';
 					end if;
 			end case;
 			if rst_i = '1' then

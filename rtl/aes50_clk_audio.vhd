@@ -43,7 +43,10 @@ entity aes50_clk_audio is
 		-- 64*fs periods counted at reset (the first ASSM comes G_ASSM_SAMPLES*64 - G_ASSM_INIT
 		-- periods after it). 2 = v1 / v2 behaviour; simulations set it near the end to get the first ASSM early
 		-- without changing the ASSM period
-		G_ASSM_INIT			: natural := 2
+		G_ASSM_INIT			: natural := 2;
+		-- When true, require the AES50-2011 short (6/16) -> long (10/16) pulse pair to trigger assm_remote_tgl_o;
+		-- default false preserves single long-pulse detection for stagebox interoperability.
+		G_STRICT_ASSM_PAIR	: boolean := false
 	);
 	port (
 		clk_i				: in  std_logic;		-- 1024 * fs from the PLL
@@ -78,6 +81,7 @@ architecture rtl of aes50_clk_audio is
 	signal sync_in_samples		: std_logic_vector(2 downto 0);	-- last 3 samples: synchronizer + edge detector
 	signal sync_in_high_cnt		: unsigned(6 downto 0);		-- length of the current high phase
 	signal sync_in_high			: std_logic;
+	signal sync_in_short_seen	: std_logic;				-- previous pulse was a short ASSM lead-in (4..7 clocks)
 	signal assm_remote_toggle	: std_logic;
 
 	-- sys_mode "10": alignment of the ASSM to the external WCLK
@@ -107,6 +111,7 @@ begin
 			assm_remote_toggle	<= '0';
 			sync_in_high_cnt	<= (others => '0');
 			sync_in_high		<= '0';
+			sync_in_short_seen	<= '0';
 			wclk_align_left		<= to_unsigned(1023, 10);
 			aes_clk_gen_o		<= '0';
 			tdm_bclk_phase		<= (others => '0');		-- start phases as in v1
@@ -127,7 +132,14 @@ begin
 				sync_in_high		<= '1';
 			elsif sync_in_samples(2 downto 1) = "10" then		-- falling edge
 				if sync_in_high_cnt > 8 then
-					assm_remote_toggle <= not assm_remote_toggle;
+					if not G_STRICT_ASSM_PAIR or sync_in_short_seen = '1' then
+						assm_remote_toggle <= not assm_remote_toggle;
+					end if;
+					sync_in_short_seen <= '0';
+				elsif sync_in_high_cnt >= 3 and sync_in_high_cnt <= 6 then
+					sync_in_short_seen <= '1';
+				else
+					sync_in_short_seen <= '0';
 				end if;
 				sync_in_high <= '0';
 			elsif sync_in_high = '1' and sync_in_high_cnt /= 127 then
