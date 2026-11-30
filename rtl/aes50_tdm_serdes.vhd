@@ -152,12 +152,15 @@ architecture rtl of aes50_tdm_serdes is
 																-- not overwritten while the framer sends it
 	signal tx_aux_toggle		: std_logic;
 
-	-- RX playout: the block reported by the receiver waits in rx_pending_* until
-	-- the next frame starts; *_cur describe the frame being played, *_next the
-	-- following frame (decided before its first slot is read)
-	signal rx_pending			: std_logic;
-	signal rx_pending_base		: unsigned(G_AW - 1 downto 0);
-	signal rx_pending_page		: std_logic;
+	-- RX playout: 2-entry queue of blocks reported by the receiver (handles same-cycle
+	-- push+pop at cap_pos = last_pos - 16 and absorbs arrival jitter); rx_start_hold
+	-- adds a 1-frame startup delay when resuming from idle. *_cur describe the frame
+	-- being played, *_next the following frame (decided before its first slot is read).
+	type rx_base_q_t is array (0 to 1) of unsigned(G_AW - 1 downto 0);
+	signal rx_q_base			: rx_base_q_t;
+	signal rx_q_page			: std_logic_vector(1 downto 0);
+	signal rx_q_cnt				: unsigned(1 downto 0);
+	signal rx_start_hold		: std_logic;
 	signal play_active_cur		: std_logic;
 	signal play_addr_cur		: unsigned(G_AW - 1 downto 0);
 	signal play_frame_cur		: unsigned(3 downto 0);	-- frame within the block
@@ -199,6 +202,9 @@ begin
 		variable rd_frame_idx	: unsigned(3 downto 0);
 		variable rd_page		: std_logic;
 		variable rd_active		: std_logic;
+		variable rx_push		: boolean;
+		variable rx_pop			: boolean;
+		variable rx_bypass		: boolean;
 	begin
 		if rising_edge(bclk_i) then
 
@@ -343,11 +349,9 @@ begin
 			end if;
 
 			-- ---------------------------------------------------- RX playout
-			if rx_blk_sync(2) /= rx_blk_sync(1) then
-				rx_pending		<= '1';
-				rx_pending_base	<= rx_base_i;
-				rx_pending_page	<= rx_page_i;
-			end if;
+			rx_push		:= (rx_blk_sync(2) /= rx_blk_sync(1));
+			rx_pop		:= false;
+			rx_bypass	:= false;
 
 			-- decide what the next frame plays, before its first slot is read
 			if cap_pos = last_pos - 16 then
@@ -356,14 +360,61 @@ begin
 					play_addr_next		<= play_addr_cur + C_AUDIO_CHANNELS;
 					play_frame_next		<= play_frame_cur + 1;
 					play_page_next		<= play_page_cur;
-				elsif rx_pending = '1' then
-					play_active_next	<= '1';					-- start the reported block
-					play_addr_next		<= rx_pending_base;
+				elsif play_active_cur = '0' and rx_start_hold = '1' then
+					play_active_next	<= '0';					-- 1-frame startup jitter margin
+					rx_start_hold		<= '0';
+				elsif rx_q_cnt /= 0 then
+					play_active_next	<= '1';					-- start the oldest queued block
+					play_addr_next		<= rx_q_base(0);
 					play_frame_next		<= (others => '0');
-					play_page_next		<= rx_pending_page;
-					rx_pending			<= '0';
+					play_page_next		<= rx_q_page(0);
+					rx_pop				:= true;
+				elsif play_active_cur = '1' and rx_push then
+					play_active_next	<= '1';					-- exact-boundary arrival at end of playing block
+					play_addr_next		<= rx_base_i;
+					play_frame_next		<= (others => '0');
+					play_page_next		<= rx_page_i;
+					rx_bypass			:= true;
 				else
 					play_active_next	<= '0';					-- nothing to play: output zeros
+				end if;
+			end if;
+
+			-- update the 2-entry RX block queue (handles simultaneous push + pop cleanly)
+			if rx_pop and rx_push then
+				if rx_q_cnt = 1 then
+					rx_q_base(0)	<= rx_base_i;
+					rx_q_page(0)	<= rx_page_i;
+				else
+					rx_q_base(0)	<= rx_q_base(1);
+					rx_q_page(0)	<= rx_q_page(1);
+					rx_q_base(1)	<= rx_base_i;
+					rx_q_page(1)	<= rx_page_i;
+				end if;
+			elsif rx_pop then
+				rx_q_base(0)	<= rx_q_base(1);
+				rx_q_page(0)	<= rx_q_page(1);
+				rx_q_cnt		<= rx_q_cnt - 1;
+			elsif rx_push and not rx_bypass then
+				if rx_q_cnt = 0 then
+					rx_q_base(0)	<= rx_base_i;
+					rx_q_page(0)	<= rx_page_i;
+					rx_q_cnt		<= "01";
+					-- when resuming from idle (and not already skipping this frame at last_pos - 16),
+					-- hold playout by 1 frame so arrival jitter cannot slip across last_pos - 16
+					if play_active_cur = '0' and play_active_next = '0' and cap_pos /= last_pos - 16 then
+						rx_start_hold <= '1';
+					end if;
+				elsif rx_q_cnt = 1 then
+					rx_q_base(1)	<= rx_base_i;
+					rx_q_page(1)	<= rx_page_i;
+					rx_q_cnt		<= "10";
+				else
+					-- queue full: drop oldest to keep freshest blocks ahead of ring wrap
+					rx_q_base(0)	<= rx_q_base(1);
+					rx_q_page(0)	<= rx_q_page(1);
+					rx_q_base(1)	<= rx_base_i;
+					rx_q_page(1)	<= rx_page_i;
 				end if;
 			end if;
 
@@ -449,7 +500,8 @@ begin
 				tx_blk_toggle		<= '0';
 				tx_aux_page			<= (others => '0');
 				tx_aux_toggle		<= '0';
-				rx_pending			<= '0';
+				rx_q_cnt			<= (others => '0');
+				rx_start_hold		<= '0';
 				play_active_cur		<= '0';
 				play_active_next	<= '0';
 				tdm_out_bit			<= (others => '0');
