@@ -79,7 +79,9 @@ entity aes50_rx_deframer is
 		blk_assm_o		: out std_logic;				-- block started with an ASSM frame
 
 		frame_ok_o		: out std_logic;				-- pulse per frame with good FCS (or FEC-recovered)
-		frame_err_o		: out std_logic;				-- pulse per frame with a bad header / bad FCS / truncated (unrecoverable)
+		-- pulse per lost frame: bad header, bad FCS (not FEC-recovered), cut short, or skipped in the FEC drain.
+		-- Only a frame that reached its FCS completes a block (blk_done_o with blk_ok_o = '0'); the others leave no block.
+		frame_err_o		: out std_logic;
 		-- pulse per good frame that ended one 32-bit word early (the frames of the AES50 v1 IP and
 		-- its forks: row 10's global parity block missing, its FCS right after row 10 block 30; 1430 bytes after
 		-- the SFD instead of 1434). Such a frame is accepted (frame_ok_o too): the receiver never uses parity.
@@ -237,6 +239,7 @@ architecture rtl of aes50_rx_deframer is
 	end procedure;
 
 	signal skip_err			: std_logic := '0';		-- FEC 48k: a frame skipped during the drain, reported at its end
+	signal err_dly			: std_logic_vector(1 downto 0) := "00";	-- a second error of the same clock, 2 clocks later
 begin
 
 	sync_o <= synced;
@@ -276,6 +279,7 @@ begin
 		variable next_block		: unsigned(4 downto 0);
 		variable block_complete	: boolean;
 		variable frame_good		: boolean;
+		variable skip_now		: boolean;		-- a skipped frame's error pulse is in this clock
 		variable aux64			: std_logic_vector(63 downto 0);
 		variable new_lc25		: std_logic_vector(31 downto 0);
 		variable hdr_octet		: std_logic_vector(7 downto 0);
@@ -304,13 +308,15 @@ begin
 			blk_done_o			<= '0';
 			frame_ok_o			<= '0';
 			frame_short_o		<= '0';
-			frame_err_o			<= '0';
+			frame_err_o			<= err_dly(1);
+			err_dly				<= err_dly(0) & '0';
 			frame_fec_corr_o	<= '0';
 			frame_fec_uncorr_o	<= '0';
 			fmt_valid_o			<= '0';
 			fmt_bad_o			<= '0';
 			block_complete		:= false;
 			frame_good			:= false;
+			skip_now			:= false;
 
 			case state is
 
@@ -324,8 +330,10 @@ begin
 								skip_err <= '1';
 							else
 								frame_err_o <= '1';
+								skip_now := true;
 							end if;
-							-- shortcut: row-10 FEC drain needs 405 clocks (~8.1 us) IFG; an earlier frame is dropped (44.1k: resync at ASSM)
+							-- shortcut: row-10 FEC drain needs 405 clocks (~8.1 us) IFG; an earlier frame is dropped (44.1k: resync at ASSM).
+							-- Our 48k TX leaves 482 clocks; tb_fec_errcount checks the margin stays >= 50
 							if fs48_i = '0' then
 								block_ok	<= '0';
 								synced		<= '0';
@@ -878,6 +886,7 @@ begin
 				if skip_err = '1' then
 					frame_err_o	<= '1';
 					skip_err	<= '0';
+					skip_now	:= true;
 				end if;
 				fec_recovered := (drain_fcs_full_ok = '0') and (drain_fcs_short_ok = '0') and
 								 (frame_fec_uncorr = '0') and (drain_short_bypass = '0');
@@ -897,6 +906,9 @@ begin
 					frame_err_o			<= '1';
 					frame_fec_uncorr_o	<= '1';
 					block_ok			<= '0';
+					if skip_now then					-- the skipped frame's error in this clock: pulse again
+						err_dly(0) <= '1';
+					end if;
 				end if;
 				if drain_blk_complete = '1' then
 					block_complete := true;
@@ -948,6 +960,7 @@ begin
 
 			if rst_i = '1' then
 				skip_err			<= '0';
+				err_dly				<= "00";
 				state				<= S_IDLE;
 				synced				<= '0';
 				second_half			<= '0';

@@ -102,11 +102,12 @@ entity aes50_par_core is
 		tx_started_o			: out std_logic;		-- TX blocks are being sent
 		tx_frame_o				: out std_logic;
 		rx_frame_ok_o			: out std_logic;
-		rx_frame_err_o			: out std_logic;		-- bad header, bad FCS or cut short
+		rx_frame_err_o			: out std_logic;		-- one per lost frame: bad header, bad FCS, cut short, skipped in the FEC drain
 		rx_fec_corr_o			: out std_logic;		-- bad-FCS frame recovered by SECDED FEC (G_FEC_ENABLE)
 		rx_fec_uncorr_o			: out std_logic;		-- bad-FCS frame with uncorrectable row error (G_FEC_ENABLE)
 		rx_block_o				: out std_logic;		-- a block was streamed out
-		rx_block_drop_o			: out std_logic;		-- a block was dropped (bad frame)
+		rx_block_drop_o			: out std_logic;		-- a block was dropped: only for a bad FCS; a frame lost before its FCS
+														-- gives rx_frame_err_o and no block at all (count lost frames there)
 		rx_assm_o				: out std_logic;		-- a block with the ASSM flag was received
 		fmt_valid_o				: out std_logic;		-- aes50_rx_deframer's format report
 		fmt_bad_o				: out std_logic;

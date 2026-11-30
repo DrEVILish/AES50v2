@@ -127,7 +127,7 @@ The defaults give the same feature set of v1.
 | **i2s_i**                  | in       | `std_logic`                    | I2S Input  (only needed in 2x2 mode)                            |
 | **i2s_o**                  | out      | `std_logic`                    | I2S Output (only needed in 2x2 mode)                             |
 | **aes_ok_o**               | out      | `std_logic`                    | AES50 Link Status  (high when connection established)         |
-| **rx_blk_drop_o**          | out      | `std_logic`                    | One `clk50_i` pulse per dropped RX block (bad FCS / truncated) |
+| **rx_blk_drop_o**          | out      | `std_logic`                    | One `clk50_i` pulse per dropped RX block (bad FCS, not FEC-recovered). A frame lost before its FCS (bad header, cut short, skipped during the FEC drain) completes no block and gives no pulse; its block also plays zeros. `aes50_par_core` counts every lost frame on `rx_frame_err_o` |
 | **rx_fec_corr_o**          | out      | `std_logic`                    | One `clk50_i` pulse per bad-FCS frame recovered by SECDED FEC (`G_FEC_ENABLE`) |
 | **rx_fec_uncorr_o**        | out      | `std_logic`                    | One `clk50_i` pulse per bad-FCS frame with an uncorrectable row error (`G_FEC_ENABLE`) |
 | **dbg_o**                  | out      | `std_logic_vector(7 downto 0)` | Debug signals, see [Debug Outputs](#debug-outputs) |

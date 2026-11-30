@@ -113,8 +113,9 @@ entity aes50_core is
 
 		--aes health signal
 		aes_ok_o							: out std_logic;
-		-- one clk50 pulse per received block that was dropped (a frame of it had a bad FCS or was cut
-		-- short); its audio is not played, the TDM / I2S output carries zeros for that block instead
+		-- one clk50 pulse per received block that was dropped because a frame of it had a bad FCS; its
+		-- audio is not played, the TDM / I2S output carries zeros for that block instead. A frame lost before its FCS
+		-- (bad header, cut short, skipped in the FEC drain) gives no block and no pulse here; it plays zeros as well
 		rx_blk_drop_o						: out std_logic;
 		-- AES50-2011 FEC status pulses (active when G_FEC_ENABLE = true)
 		rx_fec_corr_o						: out std_logic;
