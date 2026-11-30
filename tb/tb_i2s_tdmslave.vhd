@@ -73,8 +73,7 @@ begin
 			tx_en_i => tx_en, assm_tgl_i => assm_tgl,
 			tx_blk_tgl_o => tx_blk_tgl, tx_base_o => tx_base, tx_assm_o => tx_assm,
 			tx_aux_tgl_o => open, tx_aux_page_o => open,
-			rx_blk_tgl_i => rx_blk_tgl, rx_base_i => rx_base, rx_page_i => rx_page,
-			playing_o => open
+			rx_blk_tgl_i => rx_blk_tgl, rx_base_i => rx_base, rx_page_i => rx_page
 		);
 
 	u_clk : entity work.aes50_clk_audio

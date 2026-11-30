@@ -176,7 +176,6 @@ architecture rtl of aes50_core is
 
 	-- ------------------------------------------------------------ link / clocks
 	signal mdix				: std_logic;
-	signal aes_clock_ok		: std_logic;
 	signal audio_clock_ok	: std_logic;
 	signal rx_ok			: std_logic;
 	signal clk625			: std_logic;
@@ -335,7 +334,7 @@ begin
 			pll_lock_n_i => pll_lock_n_i, rx_dv_i => rmii_crs_dv_i,
 			wd_aes_clk_timeout_i => wd_aes_clk_timeout_i, wd_aes_rx_dv_timeout_i => wd_aes_rx_dv_timeout_i,
 			mdix_timer_1ms_i => mdix_timer_1ms_reference_i, aes_clk_ok_ref_i => aes_clk_ok_counter_reference_i,
-			mdix_o => mdix, aes_clock_ok_o => aes_clock_ok, clock_health_good_o => audio_clock_ok,
+			mdix_o => mdix, aes_clock_ok_o => open, clock_health_good_o => audio_clock_ok,
 			rx_ok_o => rx_ok, clk625_o => clk625);
 
 	aes_ok_o <= audio_clock_ok;
@@ -378,7 +377,8 @@ begin
 
 	-- ================================================================ TDM / I2S (BCLK domain)
 	tdm_in_int	<= tdm_i when i2s_mode = '0' else "000000" & i2s_i;
-	tdm_o		<= tdm_out_int when i2s_mode = '0' else (others => '0');
+	tdm_o(5 downto 0) <= tdm_out_int(5 downto 0) when i2s_mode = '0' else (others => '0');
+	tdm_o(6)	<= tdm_out_int(6) when i2s_mode = '0' and G_TDM_AUX else '0';		-- no aux words without G_TDM_AUX
 	i2s_o		<= tdm_out_int(0) when i2s_mode = '1' else '0';
 
 	u_tdm : entity work.aes50_tdm_serdes
@@ -395,8 +395,7 @@ begin
 			tx_en_i => audio_clock_ok, assm_tgl_i => assm_tgl,
 			tx_blk_tgl_o => tx_blk_tgl, tx_base_o => tx_base, tx_assm_o => tx_assm,
 			tx_aux_tgl_o => tdm_aux_tgl, tx_aux_page_o => tdm_aux_page,
-			rx_blk_tgl_i => rx_blk_tgl, rx_base_i => rx_base_hold, rx_page_i => rx_page_hold,
-			playing_o => open);
+			rx_blk_tgl_i => rx_blk_tgl, rx_base_i => rx_base_hold, rx_page_i => rx_page_hold);
 
 	-- ================================================================ RAMs
 	u_tx_ram : entity work.aes50_dpram

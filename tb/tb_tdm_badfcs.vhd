@@ -37,6 +37,7 @@ architecture sim of tb_tdm_badfcs is
 	signal bclk, wclk	: std_logic;
 	signal tdm			: std_logic_vector(6 downto 0);
 	signal drops		: natural := 0;
+	signal aux_ones		: natural := 0;
 	signal drop_p		: std_logic;
 	-- results of the TDM model
 	type seen_t is array (0 to 63) of natural;
@@ -98,6 +99,11 @@ begin
 		if rising_edge(clk) then
 			if drop_p = '1' then drops <= drops + 1; end if;
 		end if;
+	end process;
+
+	-- G_TDM_AUX = false: the aux line (7th TDM line) must stay low
+	process (bclk) begin
+		if rising_edge(bclk) and tdm(6) = '1' then aux_ones <= aux_ones + 1; end if;
 	end process;
 
 	-- TDM8 receiver model: 256 BCLK a frame from the rising WCLK edge, 32-bit slots, 24-bit MSB first, captured on
@@ -178,12 +184,13 @@ begin
 		if seen(BAD_FCS) /= 0 then errors := errors + 1; say("FAIL detail: " & integer'image(seen(BAD_FCS)) & " words of the bad-FCS block played"); end if;
 		if seen(BAD_CUT) /= 0 then errors := errors + 1; say("FAIL detail: " & integer'image(seen(BAD_CUT)) & " words of the truncated block played"); end if;
 		if bad_words /= 0 then errors := errors + 1; say("FAIL detail: " & integer'image(bad_words) & " TDM words in the wrong slot or corrupted"); end if;
+		if aux_ones /= 0 then errors := errors + 1; say("FAIL detail: TDM aux line high on " & integer'image(aux_ones) & " BCLKs with G_TDM_AUX = false"); end if;
 		if drops /= 1 then errors := errors + 1; say("FAIL detail: " & integer'image(drops) & " blocks reported dropped, want 1 (the bad-FCS block; a cut-short frame is never reported)"); end if;
 		say("tb_tdm_badfcs: blocks dropped " & integer'image(drops) & ", silent TDM frames " & integer'image(zero_frames) &
 			", block " & integer'image(BAD_FCS + 1) & " / " & integer'image(BAD_CUT + 1) & " played " &
 			integer'image(seen(BAD_FCS + 1)) & " / " & integer'image(seen(BAD_CUT + 1)) & " words");
 		if errors = 0 then
-			say("PASS tb_tdm_badfcs: aes50_core (TDM, 48k only) plays every good block bit-exact on its own slots, never a word of a bad-FCS or truncated block (silence instead), and carries on with the next block");
+			say("PASS tb_tdm_badfcs: aes50_core (TDM, 48k only) plays every good block bit-exact on its own slots, never a word of a bad-FCS or truncated block (silence instead), and carries on with the next block; the aux line stays low without G_TDM_AUX");
 		else
 			say("FAIL tb_tdm_badfcs: " & integer'image(errors) & " errors");
 		end if;

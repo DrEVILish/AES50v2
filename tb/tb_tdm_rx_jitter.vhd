@@ -22,7 +22,6 @@ architecture sim of tb_tdm_rx_jitter is
 	signal rx_blk_tgl		: std_logic := '0';
 	signal rx_base			: unsigned(AW - 1 downto 0) := (others => '0');
 	signal rx_page			: std_logic := '0';
-	signal playing			: std_logic;
 
 	-- Modeled RX sample RAM (registered read, 1 BCLK latency)
 	type ram_t is array (0 to 2 ** AW - 1) of std_logic_vector(23 downto 0);
@@ -66,8 +65,7 @@ begin
 			tx_en_i => '0', assm_tgl_i => '0',
 			tx_blk_tgl_o => open, tx_base_o => open, tx_assm_o => open,
 			tx_aux_tgl_o => open, tx_aux_page_o => open,
-			rx_blk_tgl_i => rx_blk_tgl, rx_base_i => rx_base, rx_page_i => rx_page,
-			playing_o => playing
+			rx_blk_tgl_i => rx_blk_tgl, rx_base_i => rx_base, rx_page_i => rx_page
 		);
 
 	process

@@ -1,4 +1,5 @@
--- Real I2C master: successful init, NACK at each byte and a stuck bus, plus PLL lock qualification.
+-- Real I2C master: successful init (every byte on the bus checked: device address, register, value, ratio
+-- 8246337 = 00 7D D4 41), NACK at each byte and a stuck bus, plus PLL lock qualification.
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
@@ -17,6 +18,12 @@ architecture sim of tb_pll_faults is
  signal lock_n : std_logic := '1';
  signal sync_pin : std_logic := '0';
  signal health, clock_ok : std_logic;
+ type bytes_t is array (1 to 12, 0 to 2) of std_logic_vector(7 downto 0);
+ signal seen : bytes_t := (others => (others => x"00"));
+ constant EXPECT : bytes_t := (
+  (x"9C", x"03", x"07"), (x"9C", x"05", x"09"), (x"9C", x"17", x"18"), (x"9C", x"16", x"08"),
+  (x"9C", x"1E", x"00"), (x"9C", x"04", x"01"), (x"9C", x"06", x"00"), (x"9C", x"07", x"7D"),
+  (x"9C", x"08", x"D4"), (x"9C", x"09", x"41"), (x"9C", x"02", x"00"), (x"9C", x"05", x"01"));
 begin
  clk <= not clk after 10 ns;
  sync_pin <= not sync_pin after 80 ns;
@@ -30,6 +37,12 @@ begin
  if rst = '1' then bit_count <= 0; transfers <= 0;
  elsif rising_edge(sda_en) and scl = '1' then bit_count <= 0; transfers <= transfers + 1;
  elsif rising_edge(scl) then bit_count <= bit_count + 1; end if;
+ end process;
+ -- the master's bits (open drain: sda_en = '1' drives 0), sampled on SCL rising edges; bit_count is still the old count
+ process(scl) begin
+  if rising_edge(scl) and transfers >= 1 and transfers <= 12 and bit_count < 26 and bit_count mod 9 /= 8 then
+   seen(transfers, bit_count / 9)(7 - bit_count mod 9) <= not sda_en;
+  end if;
  end process;
  dut : entity work.aes50_cs2x00_pll_controller
  generic map(G_CLK_HZ => 1000000, G_I2C_HZ => 100000)
@@ -56,6 +69,12 @@ begin
  clocks(20); assert health = '1' severity failure;
  clocks(10000);
  assert busy = '0' and error = '0' report "ACKed init failed" severity failure;
+ for t in 1 to 12 loop
+  for b in 0 to 2 loop
+   assert seen(t, b) = EXPECT(t, b) report "I2C write " & integer'image(t) & " byte " & integer'image(b) & " was 0x" &
+    to_hstring(seen(t, b)) & ", expected 0x" & to_hstring(EXPECT(t, b)) severity failure;
+  end loop;
+ end loop;
  for byte in 1 to 3 loop
   nack <= byte * 9; reset; clocks(3000);
   assert error = '1' and busy = '1' report "NACK did not latch failure" severity failure;
@@ -69,7 +88,7 @@ begin
  assert error = '1' and busy = '1' report "stuck SCL did not time out" severity failure;
  stuck <= false; reset; clocks(10000);
  assert error = '0' and busy = '0' report "reset did not recover" severity failure;
- write(output, string'("PASS tb_pll_faults: ACKs, three NACK positions, early/final-ACK stuck SCL, reset recovery and lock health") & LF);
+ write(output, string'("PASS tb_pll_faults: all 12 register writes bit-exact on the bus, ACKs, three NACK positions, early/final-ACK stuck SCL, reset recovery and lock health") & LF);
  std.env.stop; wait;
  end process;
  process begin wait for 5 ms; assert false report "timeout" severity failure; end process;

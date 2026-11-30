@@ -1,7 +1,7 @@
 -- tb_assm_init.vhd: aes50_clk_audio's first ASSM position. As AES50 leader (sys_mode "01") with
 -- G_ASSM_INIT = (2048 - 144)*64 the first self-generated ASSM comes 144 samples (144*1024 clocks) after reset, the
 -- second one 2048 samples after the first (the period is unchanged); the default (2) is checked by the same
--- formula on the first ASSM.
+-- formula on the first ASSM. assm_self_tgl_o toggles 8 clocks (half a 64*fs period) before the ASSM boundary.
 -- License: GPL-3.0-or-later
 library ieee;
 use ieee.std_logic_1164.all;
@@ -50,12 +50,12 @@ begin
 			end if;
 			if t_def /= p_def and not seen_def then
 				seen_def := true;
-				if abs (n - (2048 * 64 - 2) * 16) > 4 then
+				if abs (n - ((2048 * 64 - 2) * 16 - 8)) > 4 then
 					errors := errors + 1; say("FAIL detail: default first ASSM at clock " & integer'image(n));
 				end if;
 			end if;
 		end loop;
-		if abs (n1 - 144 * 1024) > 4 then errors := errors + 1; say("FAIL detail: first ASSM at clock " & integer'image(n1)); end if;
+		if abs (n1 - (144 * 1024 - 8)) > 4 then errors := errors + 1; say("FAIL detail: first ASSM at clock " & integer'image(n1)); end if;
 		if n2 - n1 /= 2048 * 1024 then errors := errors + 1; say("FAIL detail: ASSM period " & integer'image(n2 - n1)); end if;
 		if not seen_def then errors := errors + 1; say("FAIL detail: no default ASSM"); end if;
 		if errors = 0 then

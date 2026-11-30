@@ -89,11 +89,8 @@ architecture rtl of aes50_clk_audio is
 	signal wclk_edge_seen		: std_logic;					-- rising edge latched at 1024*fs, consumed at 64*fs
 	signal wclk_align_left		: unsigned(9 downto 0);		-- remaining re-alignments after reset
 
-	-- MCLK / BCLK / WCLK generator (master mode)
-	signal tdm_bclk_phase		: unsigned(1 downto 0);		-- 4 PLL clocks per BCLK (also MCLK)
-	signal tdm_wclk_phase		: unsigned(9 downto 0);		-- 1024 PLL clocks per frame
-	signal i2s_bclk_phase		: unsigned(3 downto 0);		-- 16 PLL clocks per BCLK
-	signal i2s_wclk_phase		: unsigned(9 downto 0);
+	-- MCLK / BCLK / WCLK generator (master mode): BCLK runs off sync_phase (TDM: 4, I2S: 16 PLL clocks per BCLK)
+	signal wclk_phase			: unsigned(9 downto 0);		-- 1024 PLL clocks per frame
 
 begin
 
@@ -116,10 +113,7 @@ begin
 			wclk_edge_seen		<= '0';
 			wclk_align_left		<= to_unsigned(1023, 10);
 			aes_clk_gen_o		<= '0';
-			tdm_bclk_phase		<= (others => '0');		-- start phases as in v1
-			tdm_wclk_phase		<= to_unsigned(2, 10);
-			i2s_bclk_phase		<= (others => '0');
-			i2s_wclk_phase		<= to_unsigned(8, 10);
+			wclk_phase			<= (others => '0');
 			mclk_o				<= '0';
 			bclk_o				<= '0';
 			wclk_o				<= '0';
@@ -165,7 +159,9 @@ begin
 				wclk_edge_seen <= '0';
 				if sys_mode_i(1) = '1' and wclk_align_left /= 0 and
 				   (wclk_edge_seen = '1' or wclk_samples(2 downto 1) = "01") then
-					sync_period_cnt	<= (others => '0');
+					-- the edge is seen 3..18 clocks late: count 3 periods ahead so the ASSM falls before the frame
+					-- start as in master mode, not into the next frame
+					sync_period_cnt	<= to_unsigned(3, 17);
 					wclk_align_left	<= wclk_align_left - 1;
 				else
 					if sync_period_cnt = G_ASSM_SAMPLES * 64 - 1 then
@@ -180,12 +176,17 @@ begin
 			if (sys_mode_i = "01" or (sys_mode_i(1) = '1' and wclk_align_left = 0)) and
 			   sync_period_cnt = 0 and sync_phase = 0 then
 				assm_hold_cnt		<= to_unsigned(10, 4);
-				assm_self_toggle	<= not assm_self_toggle;
 			elsif assm_hold_cnt /= 0 then
 				assm_hold_cnt	<= assm_hold_cnt - 1;
 				assm_armed		<= '1';
 			elsif assm_pulse = 2 and assm_armed = '1' and sync_phase = 15 then
 				assm_armed		<= '0';
+			end if;
+
+			-- the toggle for the TDM/I2S side 8 clocks earlier, off the I2S BCLK rising edge (phase 0)
+			if (sys_mode_i = "01" or (sys_mode_i(1) = '1' and wclk_align_left = 0)) and
+			   sync_period_cnt = G_ASSM_SAMPLES * 64 - 1 and sync_phase = 8 then
+				assm_self_toggle	<= not assm_self_toggle;
 			end if;
 
 			-- pulse sequence: normal -> short -> long -> normal
@@ -207,17 +208,15 @@ begin
 			end if;
 
 			-- -------------------------------------------- MCLK / BCLK / WCLK
-			tdm_bclk_phase <= tdm_bclk_phase + 1;
-			if tdm_bclk_phase < 2 then mclk_o <= '1'; else mclk_o <= '0'; end if;
+			-- WCLK phases as in v1: TDM frame from wclk_phase 1022 (32 clocks high), I2S left channel from 1016
+			wclk_phase <= wclk_phase + 1;
+			if sync_phase(1 downto 0) < 2 then mclk_o <= '1'; else mclk_o <= '0'; end if;
 			if i2s_i = '0' then
-				tdm_wclk_phase <= tdm_wclk_phase + 1;
-				if tdm_wclk_phase < 32 then wclk_o <= '1'; else wclk_o <= '0'; end if;
-				if tdm_bclk_phase < 2 then bclk_o <= '1'; else bclk_o <= '0'; end if;
+				if wclk_phase < 30 or wclk_phase >= 1022 then wclk_o <= '1'; else wclk_o <= '0'; end if;
+				if sync_phase(1 downto 0) < 2 then bclk_o <= '1'; else bclk_o <= '0'; end if;
 			else
-				i2s_bclk_phase	<= i2s_bclk_phase + 1;
-				i2s_wclk_phase	<= i2s_wclk_phase + 1;
-				if i2s_wclk_phase < 512 then wclk_o <= '0'; else wclk_o <= '1'; end if;
-				if i2s_bclk_phase < 8 then bclk_o <= '1'; else bclk_o <= '0'; end if;
+				if wclk_phase < 504 or wclk_phase >= 1016 then wclk_o <= '0'; else wclk_o <= '1'; end if;
+				if sync_phase < 8 then bclk_o <= '1'; else bclk_o <= '0'; end if;
 			end if;
 		end if;
 	end process;

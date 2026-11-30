@@ -34,7 +34,7 @@ use ieee.numeric_std.all;
 entity aes50_cs2x00_pll_controller is
 	generic (
 		G_CLK_HZ				: natural := 50_000_000;	-- frequency of clk_i
-		G_I2C_HZ				: natural := 100_000		-- SCL frequency
+		G_I2C_HZ				: natural := 50_000		-- SCL frequency (5 us quarters: START hold, STOP setup >= 4.7 us)
 	);
 	port (
 		clk_i					: in  std_logic;
@@ -59,7 +59,7 @@ architecture rtl of aes50_cs2x00_pll_controller is
 	-- pause before the first and after every register write, ~167 us
 	-- (v1: 16383 clocks at 100 MHz)
 	constant C_WAIT_CLKS	: natural := G_CLK_HZ / 6000;
-	constant C_TRANSFER_CLKS : positive := (G_CLK_HZ / G_I2C_HZ) * 100; -- ~100 SCL cycles per register write (1 ms at 100 kHz)
+	constant C_TRANSFER_CLKS : positive := (G_CLK_HZ / G_I2C_HZ) * 100; -- ~100 SCL cycles per register write (2 ms at 50 kHz)
 
 	-- register write sequence: (register address, value)
 	--   0x03 : 0x07  AUX pin = PLL lock, device config enable 1
@@ -102,8 +102,7 @@ architecture rtl of aes50_cs2x00_pll_controller is
 
 	signal wait_cnt			: natural range 0 to C_WAIT_CLKS := C_WAIT_CLKS;
 	signal reg_index		: natural range 0 to C_NUM_REGS - 1 := 0;
-	signal pll_mult			: std_logic_vector(31 downto 0) := (others => '0');
-	signal pll_mult_last	: natural := 0;
+	signal pll_mult			: std_logic_vector(31 downto 0) := (others => '0');	-- the multiplier being written
 
 	-- I2C master interface
 	signal i2c_rst_n		: std_logic := '0';
@@ -142,11 +141,10 @@ begin
 	begin
 		if rising_edge(clk_i) then
 			-- a reset or a new multiplier restarts the whole sequence
-			if rst_i = '1' or pll_mult_last /= pll_mult_value_i then
+			if rst_i = '1' or to_integer(unsigned(pll_mult)) /= pll_mult_value_i then
 				wait_cnt			<= C_WAIT_CLKS;
 				state				<= S_WAIT_RESET;
 				reg_index			<= 0;
-				pll_mult_last		<= pll_mult_value_i;
 				pll_mult			<= std_logic_vector(to_unsigned(pll_mult_value_i, 32));
 				cs2x00_init_busy_o	<= '1';
 				cs2x00_init_error_o <= '0';

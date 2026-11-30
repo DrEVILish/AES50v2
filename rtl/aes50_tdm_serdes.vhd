@@ -106,9 +106,7 @@ entity aes50_tdm_serdes is
 
 		rx_blk_tgl_i		: in  std_logic;	-- asynchronous toggle per received block
 		rx_base_i			: in  unsigned(G_AW - 1 downto 0);
-		rx_page_i			: in  std_logic;
-
-		playing_o			: out std_logic		-- RX blocks are being played out
+		rx_page_i			: in  std_logic
 	);
 end entity;
 
@@ -178,7 +176,6 @@ begin
 	tx_blk_tgl_o	<= tx_blk_toggle;
 	tx_aux_tgl_o	<= tx_aux_toggle;
 	tx_aux_page_o	<= tx_aux_page;
-	playing_o		<= play_active_cur;
 
 	-- output register on the falling edge
 	process (bclk_i)
@@ -260,7 +257,8 @@ begin
 			end if;
 			if frame_start then
 				-- TX: continuous block grid; start on the next aligned boundary once anchored
-				if tx_frame_in_block = last_frame_idx(fs48_i) then
+				-- (>= / <: after a 44.1k -> 48k switch without reset the counters may be past the new last frame)
+				if tx_frame_in_block >= last_frame_idx(fs48_i) then
 					tx_frame_in_block	<= (others => '0');
 					tx_block_cnt		<= tx_block_cnt + 1;
 					if tx_active = '1' then
@@ -272,7 +270,7 @@ begin
 				else
 					tx_frame_in_block <= tx_frame_in_block + 1;
 				end if;
-				if tx_active = '1' or (tx_frame_in_block = last_frame_idx(fs48_i) and tx_aligned = '1' and tx_en_sync(1) = '1' and assm_pending = '0') then
+				if tx_active = '1' or (tx_frame_in_block >= last_frame_idx(fs48_i) and tx_aligned = '1' and tx_en_sync(1) = '1' and assm_pending = '0') then
 					tx_frame_addr <= tx_frame_addr + C_AUDIO_CHANNELS;
 				end if;
 				if assm_pending = '1' then					-- this frame is the ASSM frame
@@ -355,7 +353,7 @@ begin
 
 			-- decide what the next frame plays, before its first slot is read
 			if cap_pos = last_pos - 16 then
-				if play_active_cur = '1' and play_frame_cur /= last_frame_idx(fs48_i) then
+				if play_active_cur = '1' and play_frame_cur < last_frame_idx(fs48_i) then
 					play_active_next	<= '1';					-- continue the current block
 					play_addr_next		<= play_addr_cur + C_AUDIO_CHANNELS;
 					play_frame_next		<= play_frame_cur + 1;

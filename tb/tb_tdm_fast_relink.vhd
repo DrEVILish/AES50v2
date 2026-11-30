@@ -38,8 +38,7 @@ begin
 			tx_en_i => tx_en, assm_tgl_i => assm_tgl,
 			tx_blk_tgl_o => tx_blk_tgl, tx_base_o => open, tx_assm_o => tx_assm,
 			tx_aux_tgl_o => open, tx_aux_page_o => open,
-			rx_blk_tgl_i => '0', rx_base_i => (others => '0'), rx_page_i => '0',
-			playing_o => open
+			rx_blk_tgl_i => '0', rx_base_i => (others => '0'), rx_page_i => '0'
 		);
 
 	process

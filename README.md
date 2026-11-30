@@ -72,7 +72,7 @@ flowchart LR
 | `aes50_uart.vhd` | UART RX/TX |
 | `aes50_clk_audio.vhd` | AES50 clock line with ASSM, MCLK/BCLK/WCLK |
 | `aes50_tdm_serdes.vhd` | TDM8/I2S SerDes, sample blocks, RX playout, aux over TDM |
-| `aes50_cs2x00_pll_controller.vhd` / `aes50_i2c_master.vhd` | CS2x00 init over I2C (100 kHz) |
+| `aes50_cs2x00_pll_controller.vhd` / `aes50_i2c_master.vhd` | CS2x00 init over I2C (50 kHz) |
 
 
 ### Top-Module Generics
@@ -260,7 +260,7 @@ original licenses and are clearly marked in the source header.
 
 ### PLL initialization failures
 
-The PLL controller latches `cs2x00_init_error_o` on an I2C NACK or a register write exceeding 1 ms, including the final ACK/STOP. It releases its I2C drivers and keeps `cs2x00_init_busy_o` high so the core stays in reset. An external reset or a changed multiplier starts a new attempt. Link health also requires synchronized PLL lock and the normal qualification interval after lock returns.
+The PLL controller latches `cs2x00_init_error_o` on an I2C NACK or a register write exceeding 2 ms (100 SCL periods), including the final ACK/STOP. It releases its I2C drivers and keeps `cs2x00_init_busy_o` high so the core stays in reset. An external reset or a changed multiplier starts a new attempt. Link health also requires synchronized PLL lock and the normal qualification interval after lock returns.
 
 ### UART flow and error status
 
