@@ -593,7 +593,7 @@ begin
 					phase <= 0;
 					active <= '1';
 					resync <= lost;
-					lost <= '0';
+					lost <= rx_frame_err;			-- an error in this same clock belongs to the next replay
 				end if;
 				if rx_rst = '1' then active <= '0'; lost <= '1'; resync <= '0'; end if;	-- decoder keeps its validated bytes
 			end if;

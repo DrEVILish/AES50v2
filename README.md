@@ -64,7 +64,7 @@ flowchart LR
 | `aes50_core.vhd` | the core: resets, clock domain crossings, wiring of the modules |
 | `aes50_pkg.vhd` | header, block/LC mapping, bit layout, CRC32 |
 | `aes50_dpram.vhd` | simple dual-port RAM (inference template) |
-| `aes50_fifo.vhd` | FIFO (UART buffers, aux input of the decoder) |
+| `aes50_fifo.vhd` | FIFO (UART input and output buffers) |
 | `aes50_tx_framer.vhd` | RMII transmit stream directly from the sample RAM, parity on the fly |
 | `aes50_rx_deframer.vhd` | RMII receive directly into the sample RAM |
 | `aes50_link_ctrl.vhd` | watchdogs, MDI-X, 6.25 MHz PLL reference |

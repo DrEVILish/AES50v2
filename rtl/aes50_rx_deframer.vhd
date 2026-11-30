@@ -317,10 +317,10 @@ begin
 				when S_IDLE =>
 					if rx_dv_r = '1' and rxd_r = "01" then
 						if G_FEC_ENABLE and (drain_active = '1' or drain_finishing = '1') then
-							state <= S_SKIP;
-							-- shortcut: row-10 FEC drain needs 405 clocks (~8.1 us) IFG; if a 44.1k half-block arrives earlier, resync at ASSM
+							state		<= S_SKIP;
+							frame_err_o	<= '1';
+							-- shortcut: row-10 FEC drain needs 405 clocks (~8.1 us) IFG; an earlier frame is dropped (44.1k: resync at ASSM)
 							if fs48_i = '0' then
-								frame_err_o	<= '1';
 								block_ok	<= '0';
 								synced		<= '0';
 								second_half	<= '0';

@@ -70,7 +70,6 @@ end entity;
 architecture rtl of aes50_clk_audio is
 
 	-- sync signal generator: 16 PLL clocks per 64*fs period
-	signal sync_phase			: unsigned(3 downto 0);		-- position inside the 64*fs period
 	signal sync_period_cnt		: unsigned(16 downto 0);	-- 64*fs periods, wraps every 2048 samples
 	signal assm_armed			: std_logic;				-- ASSM requested, pulses not finished yet
 	signal assm_pulse			: unsigned(1 downto 0);		-- 0 normal, 1 short pulse, 2 long pulse
@@ -90,6 +89,7 @@ architecture rtl of aes50_clk_audio is
 
 	-- MCLK / BCLK / WCLK generator (master mode): BCLK runs off sync_phase (TDM: 4, I2S: 16 PLL clocks per BCLK)
 	signal wclk_phase			: unsigned(9 downto 0);		-- 1024 PLL clocks per frame
+	alias sync_phase is wclk_phase(3 downto 0);				-- position inside the 64*fs period (16 PLL clocks)
 
 begin
 
@@ -99,7 +99,6 @@ begin
 	process (clk_i, rst_i)
 	begin
 		if rst_i = '1' then
-			sync_phase			<= (others => '0');
 			sync_period_cnt		<= to_unsigned(G_ASSM_INIT, 17);
 			assm_armed			<= '0';
 			assm_pulse			<= "00";
@@ -151,7 +150,6 @@ begin
 				wclk_edge_seen <= '1';
 			end if;
 
-			sync_phase <= sync_phase + 1;
 			-- once per 64*fs period: count periods, align to WCLK in TDM slave mode
 			if sync_phase = 15 then
 				wclk_edge_seen <= '0';
