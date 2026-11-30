@@ -222,9 +222,9 @@ begin
 					tx_step <= 2;
 				when 2 =>							-- out_data is the byte read in step 0
 					tx_byte <= out_data;
+					tx_step <= 3;
 					if clks_per_bit_i /= 0 then
-						tx_start	<= '1';
-						tx_step		<= 3;
+						tx_start <= '1';
 					end if;
 				when 3 =>							-- wait until the transmitter took it
 					if tx_busy = '1' then

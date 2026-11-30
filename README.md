@@ -133,6 +133,7 @@ The defaults give the same feature set of v1.
 | **dbg_o**                  | out      | `std_logic_vector(7 downto 0)` | Debug signals, see [Debug Outputs](#debug-outputs) |
 | **uart_o**               	 | out      | `std_logic`                    | UART output (received data from the AES50 AUX tunnel)     |
 | **uart_i**               	 | in      | `std_logic`                     | UART input (data to send over AES50 AUX-tunnel)     |
+| **uart_overflow_o**        | out      | `std_logic`                    | One `clk50_i` pulse when a UART aux FIFO rejects a write |
 | **debug_out_signal_pulse_len_i** | in | `natural` | Pulse length of the debug pulses in 50 MHz clocks |
 | **first_transmit_start_counter_48k_i** / **_44k1_i** | in | `natural` | not used in v2 (kept for port compatibility) |
 | **wd_aes_clk_timeout_i**   | in | `natural` | Watchdog timeout of the received AES50 clock |
@@ -227,7 +228,7 @@ The Ethernet frame containing the "2048x ASSM-marker" in the header must be tigh
 
 ### Latency
 In general, the v2 keeps the approach of processing the audio-samples internally in blocks of 6 samples at 48k or 11 samples at 44k1.
-  - Measured in the system simulation (TDM input of one core to TDM output of the other core, MSB of slot 0 to MSB of slot 0): **exactly 12 samples at 48k and 22 samples at 44k1**, i.e. two sample blocks, the same for every channel and constant over the whole run.
+  - Measured in the system simulation (TDM input of one core to TDM output of the other core, MSB of slot 0 to MSB of slot 0): **13 samples at 48k and 23 samples at 44k1** (two sample blocks plus a 1-frame startup jitter hold in TDM RX playout), the same for every channel and constant over the whole run.
   - It is made up of:
     1. collecting one block from the TDM input (6 @ 48k or 11 @ 44k1 samples: 125 / 249.4 µs);
     2. sending it over the wire (48k: one frame of 1442 bytes at 100 Mbit/s = 115.4 µs; 44k1: two frames 124.4 µs apart = 239.7 µs);

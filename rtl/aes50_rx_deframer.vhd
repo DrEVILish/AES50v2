@@ -32,7 +32,8 @@
 -- when a block is complete; blocks are only reported after the first frame
 -- with ASSM flag has been seen (sync_o = '1').  Aux word j of a block is
 -- written to aux address (block number mod 2) & j.
--- Parity blocks are not evaluated (no error correction, like v1).
+-- Parity blocks are ignored when G_FEC_ENABLE = false (like v1); when true,
+-- row-level SECDED FEC recovers single-bit / 32-bit burst errors per row.
 --
 -- Decoding is the mirror image of aes50_tx_framer: the position inside the
 -- sample-pair chunk is tracked once per row, the received bits are shifted
@@ -114,7 +115,7 @@ architecture rtl of aes50_rx_deframer is
 	signal rxd_r				: std_logic_vector(1 downto 0);
 
 	signal state				: state_t;
-	signal step_cnt				: unsigned(12 downto 0);	-- dibit counter in header / FCS
+	signal step_cnt				: unsigned(6 downto 0);		-- dibit counter in header / FCS
 	signal hdr_shift			: std_logic_vector(7 downto 0);	-- header octet being received
 	signal header_ok			: std_logic;				-- EtherType, protocol, version, type and audio format match
 	signal frame_assm			: std_logic;				-- ASSM flag of the current frame
@@ -317,6 +318,13 @@ begin
 					if rx_dv_r = '1' and rxd_r = "01" then
 						if G_FEC_ENABLE and (drain_active = '1' or drain_finishing = '1') then
 							state <= S_SKIP;
+							-- shortcut: row-10 FEC drain needs 405 clocks (~8.1 us) IFG; if a 44.1k half-block arrives earlier, resync at ASSM
+							if fs48_i = '0' then
+								frame_err_o	<= '1';
+								block_ok	<= '0';
+								synced		<= '0';
+								second_half	<= '0';
+							end if;
 						else
 							state <= S_PREAMBLE;
 						end if;

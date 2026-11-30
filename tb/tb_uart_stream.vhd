@@ -117,7 +117,20 @@ begin
  dec_bit_time <= 32;
  clocks(500000);
  assert received = 84 report "decoder stalled after clks_per_bit_i = 0" severity failure;
- write(output, string'("PASS tb_uart_stream: 80 ordered bytes, continuous input, idle tail, FIFO overflow, zero bit time and decoder zero-baud recovery") & LF);
+ -- Dynamic zero-baud right when tx_step = 2 must not drop or duplicate a buffered byte.
+ for b in 84 to 87 loop
+  data := std_logic_vector(to_unsigned(b, 8));
+  serial <= '0'; clocks(32);
+  for k in 0 to 7 loop serial <= data(k); clocks(32); end loop;
+  serial <= '1'; clocks(32);
+ end loop;
+ wait until received = 85;
+ clocks(16);
+ dec_bit_time <= 0; clocks(20);
+ dec_bit_time <= 32;
+ clocks(2000);
+ assert received = 88 report "mid-stream zero-baud dropped or stalled bytes" severity failure;
+ write(output, string'("PASS tb_uart_stream: 88 ordered bytes, continuous input, idle tail, FIFO overflow, zero bit time and mid-stream zero-baud recovery") & LF);
  std.env.stop; wait;
  end process;
  process begin wait for 40 ms; assert false report "timeout" severity failure; end process;

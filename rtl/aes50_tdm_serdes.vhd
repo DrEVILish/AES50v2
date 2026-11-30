@@ -504,6 +504,9 @@ begin
 				rx_start_hold		<= '0';
 				play_active_cur		<= '0';
 				play_active_next	<= '0';
+				out_active			<= '0';
+				out_aux_valid		<= '0';
+				tdm_out_shift		<= (others => (others => '0'));
 				tdm_out_bit			<= (others => '0');
 			end if;
 		end if;

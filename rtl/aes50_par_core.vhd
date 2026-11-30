@@ -222,7 +222,6 @@ architecture rtl of aes50_par_core is
 	signal blk_page			: std_logic;
 	signal blk_ok			: std_logic;
 	signal blk_assm			: std_logic;
-	signal fs48				: std_logic := '1';
 
 	-- RX streaming: audio words 0..287, aux words 0..43, both read with one clock latency
 	signal st_on			: std_logic;
@@ -469,7 +468,7 @@ begin
 	u_deframer : entity work.aes50_rx_deframer
 		generic map (G_AW => AW, G_FEC_ENABLE => G_FEC_ENABLE)
 		port map (
-			clk_i => clk50_i, rst_i => rx_rst, fs48_i => fs48, fs96_i => fs96_i,
+			clk_i => clk50_i, rst_i => rx_rst, fs48_i => '1', fs96_i => fs96_i,
 			rmii_crs_dv_i => rmii_crs_dv_i, rmii_rxd_i => rmii_rxd_i,
 			ram_we_o => rxr_we, ram_addr_o => rxr_waddr, ram_data_o => rxr_wdata,
 			aux_we_o => rxa_we, aux_addr_o => rxa_dfaddr, aux_data_o => rxa_wdata,
