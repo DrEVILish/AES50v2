@@ -19,6 +19,10 @@ use ieee.numeric_std.all;
 use std.textio.all;
 
 entity tb_user_octet is
+	generic (
+		G_AUX_WORDS_PER_PAGE	: positive := 128;
+		G_NAME					: string := "tb_user_octet"
+	);
 end entity;
 
 architecture sim of tb_user_octet is
@@ -89,7 +93,7 @@ begin
 	end process;
 
 	u_a : entity work.aes50_par_core
-		generic map (G_ASSM_INIT => (ASSM_FR - 20) * 64, G_ASSM_FRAMES => ASSM_FR, G_CLK_OK_REF => 5000)
+		generic map (G_ASSM_INIT => (ASSM_FR - 20) * 64, G_ASSM_FRAMES => ASSM_FR, G_CLK_OK_REF => 5000, G_AUX_WORDS_PER_PAGE => G_AUX_WORDS_PER_PAGE)
 		port map (clk50_i => clk, rst_i => rst, fs96_i => fs96, sys_mode_i => "01",
 				  rmii_crs_dv_i => b_txen, rmii_rxd_i => b_txd, rmii_tx_en_o => a_txen, rmii_txd_o => a_txd, phy_rst_n_o => open,
 				  aes50_clk_a_rx_i => l1, aes50_clk_a_tx_o => aa_tx, aes50_clk_a_tx_en_o => aa_en,
@@ -104,7 +108,7 @@ begin
 				  fmt_valid_o => open, fmt_bad_o => open, fmt_o => open,
 				  user_octet_tx_i => utx(0), user_octet_rx_o => urx(0));
 	u_b : entity work.aes50_par_core
-		generic map (G_ASSM_FRAMES => ASSM_FR, G_CLK_OK_REF => 5000)
+		generic map (G_ASSM_FRAMES => ASSM_FR, G_CLK_OK_REF => 5000, G_AUX_WORDS_PER_PAGE => G_AUX_WORDS_PER_PAGE)
 		port map (clk50_i => clk, rst_i => rst, fs96_i => fs96, sys_mode_i => "00",
 				  rmii_crs_dv_i => a_txen, rmii_rxd_i => b_rxd, rmii_tx_en_o => b_txen, rmii_txd_o => b_txd, phy_rst_n_o => open,
 				  aes50_clk_a_rx_i => l2, aes50_clk_a_tx_o => ba_tx, aes50_clk_a_tx_en_o => ba_en,
@@ -291,7 +295,7 @@ begin
 			end loop;
 			check(msgs(0) >= b0 + 3 and msgs(1) >= b1 + 3, rate & ": messages received A " & integer'image(msgs(0) - b0) & " B " & integer'image(msgs(1) - b1));
 			check(wire_idx >= e0 + 48, rate & ": only " & integer'image(wire_idx - e0) & " exchange octets from A");
-			say("tb_user_octet: " & rate & ": exchange: A got " & integer'image(msgs(0) - b0) & ", B got " &
+			say(G_NAME & ": " & rate & ": exchange: A got " & integer'image(msgs(0) - b0) & ", B got " &
 				integer'image(msgs(1) - b1) & " messages, " & integer'image(wire_idx - e0) & " octets from A checked in " &
 				integer'image((now - t0) / 1 us) & " us");
 			xchg <= '0';
@@ -305,9 +309,9 @@ begin
 		check(wire_bad = 0, integer'image(wire_bad) & " exchange octets from A differ");
 		check(latch_errs(0) = 0 and latch_errs(1) = 0, "rx octet changed outside a good frame");
 		if errors = 0 then
-			say("PASS tb_user_octet: header octet 15 both ways at 48k and 96k: tx 0x00 after reset, held across frames, rx latched from good-FCS frames only (bad-FCS frames ignored), lock-step nibble exchange bit-exact both ways");
+			say("PASS " & G_NAME & ": header octet 15 both ways at 48k and 96k: tx 0x00 after reset, held across frames, rx latched from good-FCS frames only (bad-FCS frames ignored), lock-step nibble exchange bit-exact both ways");
 		else
-			say("FAIL tb_user_octet: " & integer'image(errors) & " errors");
+			say("FAIL " & G_NAME & ": " & integer'image(errors) & " errors");
 		end if;
 		std.env.stop;
 		wait;

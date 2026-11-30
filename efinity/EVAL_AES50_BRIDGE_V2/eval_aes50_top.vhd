@@ -101,8 +101,8 @@ end eval_aes50_top;
 architecture rtl of eval_aes50_top is
 
 	--variables for clean reset generation
-	signal ext_rst_raw	: std_logic;
-	signal ext_rst_sync	: std_logic_vector(1 downto 0) := "11";
+	signal pll_rst_sync	: std_logic_vector(1 downto 0) := "11";
+	signal btn_rst_sync	: std_logic_vector(1 downto 0) := "11";
 	signal reset 		: std_logic;
 	signal reset_cnt 	: natural range 0 to 1023;
 	
@@ -133,14 +133,13 @@ begin
 	
 	TDM_OUT <= tdm_int_o when (tdm8_i2s_mode = '0') else ("000000"&i2s_int_o);
 	
-	--synchronize asynchronous external reset and PLL lock into CLK_50M
-	ext_rst_raw <= (not LOGIC_PLL_LOCK) or LOGIC_RESET;
-	process (CLK_50M, ext_rst_raw)
+	--synchronize asynchronous PLL lock (async assert, sync release) and external reset button
+	process (CLK_50M, LOGIC_PLL_LOCK)
 	begin
-		if ext_rst_raw = '1' then
-			ext_rst_sync <= "11";
+		if LOGIC_PLL_LOCK = '0' then
+			pll_rst_sync <= "11";
 		elsif rising_edge(CLK_50M) then
-			ext_rst_sync <= ext_rst_sync(0) & '0';
+			pll_rst_sync <= pll_rst_sync(0) & '0';
 		end if;
 	end process;
 	
@@ -148,7 +147,8 @@ begin
 	process (CLK_50M)
 	begin
 		if (rising_edge(CLK_50M)) then
-			if (ext_rst_sync(1) = '1') then
+			btn_rst_sync <= btn_rst_sync(0) & LOGIC_RESET;
+			if (pll_rst_sync(1) = '1' or btn_rst_sync(1) = '1') then
 			
 				--if any reset condition is triggered, we'll apply the actual logic reset for 1024 cycles
 				--our internal reset is active-high				

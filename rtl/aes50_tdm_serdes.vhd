@@ -54,8 +54,8 @@
 -- with the ASSM flag ends at the ASSM (G_TX_LEAD_ADJ = 0).  Every completed
 -- block toggles tx_blk_tgl_o (tx_base_o / tx_assm_o stay valid until the
 -- next toggle).
--- Received blocks (rx_blk_tgl_i, rx_base_i, rx_page_i) are played out starting
--- with the first frame that begins after the block was reported.
+-- Received blocks (rx_blk_tgl_i, rx_base_i, rx_page_i) are queued (2-entry
+-- queue) and played out after a 1-frame startup hold when resuming from idle.
 
 library ieee;
 use ieee.std_logic_1164.all;

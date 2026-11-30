@@ -87,6 +87,8 @@ The defaults give the same feature set of v1.
 | **G_FSYNC_DELAY** | `0` | TDM: MSB of slot 0 aligned with the WCLK edge (as in v1), 1 = one BCLK later (for OpenX32 integration) |
 | **G_TX_LEAD_ADJ** | `0` | fine adjustment of the TX block alignment against the ASSM, in frames (keep at 0) |
 | **G_SIM_ASSM_SAMPLES** | `2048` | simulation only: shorter ASSM period |
+| **G_FEC_ENABLE** | `false` | `true`: AES50-2011 row-level SECDED FEC on RX (corrects 1-bit / 32-bit burst errors per row) |
+| **G_STRICT_ASSM_PAIR** | `false` | `true`: require the AES50-2011 short (6/16) → long (10/16) ASSM pulse pair on RX |
 
 ### Top-Module Ports Description
 | Signal                     | Direction | Type                          | Description                             |
@@ -125,6 +127,9 @@ The defaults give the same feature set of v1.
 | **i2s_i**                  | in       | `std_logic`                    | I2S Input  (only needed in 2x2 mode)                            |
 | **i2s_o**                  | out      | `std_logic`                    | I2S Output (only needed in 2x2 mode)                             |
 | **aes_ok_o**               | out      | `std_logic`                    | AES50 Link Status  (high when connection established)         |
+| **rx_blk_drop_o**          | out      | `std_logic`                    | One `clk50_i` pulse per dropped RX block (bad FCS / truncated) |
+| **rx_fec_corr_o**          | out      | `std_logic`                    | One `clk50_i` pulse per bad-FCS frame recovered by SECDED FEC (`G_FEC_ENABLE`) |
+| **rx_fec_uncorr_o**        | out      | `std_logic`                    | One `clk50_i` pulse per bad-FCS frame with an uncorrectable row error (`G_FEC_ENABLE`) |
 | **dbg_o**                  | out      | `std_logic_vector(7 downto 0)` | Debug signals, see [Debug Outputs](#debug-outputs) |
 | **uart_o**               	 | out      | `std_logic`                    | UART output (received data from the AES50 AUX tunnel)     |
 | **uart_i**               	 | in      | `std_logic`                     | UART input (data to send over AES50 AUX-tunnel)     |

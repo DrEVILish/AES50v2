@@ -229,7 +229,7 @@ begin
 				when 3 =>							-- wait until the transmitter took it
 					if tx_busy = '1' then
 						tx_step <= 0;
-					elsif clks_per_bit_i /= 0 then
+					elsif tx_start = '0' and clks_per_bit_i /= 0 then
 						tx_start <= '1';
 					end if;
 			end case;

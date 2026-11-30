@@ -149,13 +149,17 @@ package body aes50_pkg is
 	end function;
 
 	function fmt_crc(fmt : std_logic_vector(7 downto 0); assm : std_logic) return std_logic_vector is
+		variable c : std_logic_vector(7 downto 0) := x"FF";
+		type oct5_t is array (0 to 4) of std_logic_vector(7 downto 0);
+		variable hdr : oct5_t := (x"31", x"01", fmt, x"00", x"00");
 	begin
-		case fmt is
-			when FMT_48K	=> if assm = '1' then return x"AA"; else return x"1A"; end if;
-			when FMT_96K	=> if assm = '1' then return x"FB"; else return x"4B"; end if;
-			when FMT_44K1	=> if assm = '1' then return x"7C"; else return x"CC"; end if;
-			when others		=> return x"00";
-		end case;
+		if assm = '1' then hdr(1) := x"11"; end if;
+		for o in 0 to 4 loop
+			for d in 0 to 3 loop
+				c := crc8_d2(c, hdr(o)(2 * d + 1 downto 2 * d));
+			end loop;
+		end loop;
+		return c;
 	end function;
 
 	function hdr_byte(i : natural; fs48 : std_logic; assm : std_logic; fs96 : std_logic := '0') return std_logic_vector is

@@ -623,6 +623,11 @@ begin
 					dbg_pulse(i) <= '0';
 				end if;
 			end loop;
+			if core_rst = '1' then
+				assm_dbg_sync	<= (others => '0');
+				dbg_cnt			<= (others => 0);
+				dbg_pulse		<= (others => '0');
+			end if;
 		end if;
 	end process;
 

@@ -102,6 +102,9 @@ begin
   begin
     if(rst_n_i = '0') then                --reset asserted
       stretch <= '0';
+      scl_clk <= '0';
+      data_clk <= '0';
+      data_clk_prev <= '0';
       count := 0;
     elsif(rising_edge(clk_i)) then
       data_clk_prev <= data_clk;          --store previous value of data clock

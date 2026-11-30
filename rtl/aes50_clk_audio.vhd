@@ -86,6 +86,7 @@ architecture rtl of aes50_clk_audio is
 
 	-- sys_mode "10": alignment of the ASSM to the external WCLK
 	signal wclk_samples			: std_logic_vector(2 downto 0);	-- last 3 samples: synchronizer + edge detector
+	signal wclk_edge_seen		: std_logic;					-- rising edge latched at 1024*fs, consumed at 64*fs
 	signal wclk_align_left		: unsigned(9 downto 0);		-- remaining re-alignments after reset
 
 	-- MCLK / BCLK / WCLK generator (master mode)
@@ -112,6 +113,7 @@ begin
 			sync_in_high_cnt	<= (others => '0');
 			sync_in_high		<= '0';
 			sync_in_short_seen	<= '0';
+			wclk_edge_seen		<= '0';
 			wclk_align_left		<= to_unsigned(1023, 10);
 			aes_clk_gen_o		<= '0';
 			tdm_bclk_phase		<= (others => '0');		-- start phases as in v1
@@ -147,15 +149,22 @@ begin
 			end if;
 
 			-- -------------------------------------------- self generated ASSM
+			-- sample WCLK at full 1024*fs so 1-BCLK (4 PLL clock) frame-sync pulses are never missed
+			if i2s_i = '0' then
+				wclk_samples <= wclk_samples(1 downto 0) & wclk_readback_i;
+			else										-- I2S: left channel starts with WCLK low
+				wclk_samples <= wclk_samples(1 downto 0) & not wclk_readback_i;
+			end if;
+			if wclk_samples(2 downto 1) = "01" then
+				wclk_edge_seen <= '1';
+			end if;
+
 			sync_phase <= sync_phase + 1;
 			-- once per 64*fs period: count periods, align to WCLK in TDM slave mode
 			if sync_phase = 15 then
-				if i2s_i = '0' then
-					wclk_samples <= wclk_samples(1 downto 0) & wclk_readback_i;
-				else										-- I2S: left channel starts with WCLK low
-					wclk_samples <= wclk_samples(1 downto 0) & not wclk_readback_i;
-				end if;
-				if sys_mode_i(1) = '1' and wclk_align_left /= 0 and wclk_samples(2 downto 1) = "01" then
+				wclk_edge_seen <= '0';
+				if sys_mode_i(1) = '1' and wclk_align_left /= 0 and
+				   (wclk_edge_seen = '1' or wclk_samples(2 downto 1) = "01") then
 					sync_period_cnt	<= (others => '0');
 					wclk_align_left	<= wclk_align_left - 1;
 				else

@@ -59,7 +59,7 @@ architecture rtl of aes50_cs2x00_pll_controller is
 	-- pause before the first and after every register write, ~167 us
 	-- (v1: 16383 clocks at 100 MHz)
 	constant C_WAIT_CLKS	: natural := G_CLK_HZ / 6000;
-	constant C_TRANSFER_CLKS : positive := G_CLK_HZ / 1000; -- 1 ms per register write
+	constant C_TRANSFER_CLKS : positive := (G_CLK_HZ / G_I2C_HZ) * 100; -- ~100 SCL cycles per register write (1 ms at 100 kHz)
 
 	-- register write sequence: (register address, value)
 	--   0x03 : 0x07  AUX pin = PLL lock, device config enable 1
