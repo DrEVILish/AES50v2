@@ -103,11 +103,11 @@ architecture rtl of aes50_cs2x00_pll_controller is
 	signal wait_cnt			: natural range 0 to C_WAIT_CLKS := C_WAIT_CLKS;
 	signal reg_index		: natural range 0 to C_NUM_REGS - 1 := 0;
 	signal pll_mult			: std_logic_vector(31 downto 0) := (others => '0');	-- the multiplier being written
+	signal restart			: std_logic := '0';		-- reset / new multiplier seen during a transfer
 
 	-- I2C master interface
 	signal i2c_rst_n		: std_logic := '0';
 	signal i2c_enable		: std_logic := '0';
-	signal i2c_rw			: std_logic := '0';
 	signal i2c_data			: std_logic_vector(7 downto 0) := (others => '0');
 	signal i2c_busy			: std_logic;
 	signal i2c_stop_done : std_logic;
@@ -124,10 +124,8 @@ begin
 			rst_n_i			=> i2c_rst_n,
 			en_i			=> i2c_enable,
 			addr_i			=> C_I2C_ADDR,
-			rw_i			=> i2c_rw,
 			data_wr_i		=> i2c_data,
 			busy_o			=> i2c_busy,
-			data_rd_o		=> open,
 			ack_error_bfr	=> i2c_ack_error,
 			stop_done_o => i2c_stop_done,
 			sda_i			=> sda_i,
@@ -138,10 +136,18 @@ begin
 			sda_o			=> sda_o);
 
 	process (clk_i)
+		variable in_xfer : boolean;
 	begin
 		if rising_edge(clk_i) then
-			-- a reset or a new multiplier restarts the whole sequence
-			if rst_i = '1' or to_integer(unsigned(pll_mult)) /= pll_mult_value_i then
+			-- a reset or a new multiplier restarts the whole sequence, but never inside a transfer: an I2C master reset
+			-- there can leave the CS2x00 holding SDA (ACK), so the next START would not be seen (<= 2 ms delay)
+			in_xfer := state = S_SEND_ADDR or state = S_ADDR_BUSY or state = S_SEND_DATA or state = S_DATA_BUSY or
+					   state = S_DATA_DONE or state = S_STOP_DONE;
+			if (rst_i = '1' or to_integer(unsigned(pll_mult)) /= pll_mult_value_i) and in_xfer then
+				restart <= '1';
+			end if;
+			if (rst_i = '1' or to_integer(unsigned(pll_mult)) /= pll_mult_value_i or restart = '1') and not in_xfer then
+				restart				<= '0';
 				wait_cnt			<= C_WAIT_CLKS;
 				state				<= S_WAIT_RESET;
 				reg_index			<= 0;
@@ -159,7 +165,6 @@ begin
 							i2c_enable	<= '0';
 						else
 							i2c_rst_n	<= '1';
-							i2c_rw		<= '0';
 							state		<= S_SEND_ADDR;
 						end if;
 

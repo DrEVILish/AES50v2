@@ -1,5 +1,6 @@
 -- Real I2C master: successful init (every byte on the bus checked: device address, register, value, ratio
--- 8246337 = 00 7D D4 41), NACK at each byte and a stuck bus, plus PLL lock qualification.
+-- 8246337 = 00 7D D4 41), NACK at each byte and a stuck bus, a reset pulse in the middle of a transfer (the transfer
+-- still ends with all its bits and a STOP, then init restarts), plus PLL lock qualification.
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
@@ -20,6 +21,8 @@ architecture sim of tb_pll_faults is
  signal health, clock_ok : std_logic;
  type bytes_t is array (1 to 12, 0 to 2) of std_logic_vector(7 downto 0);
  signal seen : bytes_t := (others => (others => x"00"));
+ signal watch : boolean := false;			-- count transfers cut short (START ... STOP: 27 bits + the STOP's SCL high = 28)
+ signal short_xfers : natural := 0;
  constant EXPECT : bytes_t := (
   (x"9C", x"03", x"07"), (x"9C", x"05", x"09"), (x"9C", x"17", x"18"), (x"9C", x"16", x"08"),
   (x"9C", x"1E", x"00"), (x"9C", x"04", x"01"), (x"9C", x"06", x"00"), (x"9C", x"07", x"7D"),
@@ -42,6 +45,23 @@ begin
  process(scl) begin
   if rising_edge(scl) and transfers >= 1 and transfers <= 12 and bit_count < 26 and bit_count mod 9 /= 8 then
    seen(transfers, bit_count / 9)(7 - bit_count mod 9) <= not sda_en;
+  end if;
+ end process;
+ -- independent of rst: a START opens a transfer, a STOP (master releases SDA while SCL is high) closes it
+ process(scl, sda_en, watch)
+  variable bits : natural := 0;
+  variable open_x : boolean := false;
+ begin
+  if not watch then
+   open_x := false;
+  elsif rising_edge(sda_en) and scl = '1' then
+   if open_x then short_xfers <= short_xfers + 1; end if;
+   open_x := true; bits := 0;
+  elsif rising_edge(scl) then
+   bits := bits + 1;
+  elsif falling_edge(sda_en) and scl = '1' and open_x then
+   if bits /= 28 then short_xfers <= short_xfers + 1; end if;
+   open_x := false;
   end if;
  end process;
  dut : entity work.aes50_cs2x00_pll_controller
@@ -81,6 +101,14 @@ begin
   clocks(1000); assert error = '1' report "failure not latched" severity failure;
  end loop;
  nack <= 0;
+ -- a one-clock reset in the middle of the 3rd register write: that write finishes, then init restarts and completes
+ reset; clocks(100); watch <= true;
+ wait until transfers = 3 and bit_count = 12; wait until falling_edge(clk);
+ rst <= '1'; clocks(1); rst <= '0';
+ clocks(12000);
+ assert short_xfers = 0 report "a reset cut an I2C transfer short" severity failure;
+ assert busy = '0' and error = '0' report "init after a mid-transfer reset failed" severity failure;
+ watch <= false;
  -- On the final register's last data bit, busy falls before the final ACK and STOP.
  stretch_at <= 26; reset; clocks(12000);
  assert late_stuck and transfers = 12 and error = '1' and busy = '1' report "late stuck SCL was reported successful" severity failure;
@@ -88,7 +116,7 @@ begin
  assert error = '1' and busy = '1' report "stuck SCL did not time out" severity failure;
  stuck <= false; reset; clocks(10000);
  assert error = '0' and busy = '0' report "reset did not recover" severity failure;
- write(output, string'("PASS tb_pll_faults: all 12 register writes bit-exact on the bus, ACKs, three NACK positions, early/final-ACK stuck SCL, reset recovery and lock health") & LF);
+ write(output, string'("PASS tb_pll_faults: all 12 register writes bit-exact on the bus, a mid-transfer reset waits for the STOP, ACKs, three NACK positions, early/final-ACK stuck SCL, reset recovery and lock health") & LF);
  std.env.stop; wait;
  end process;
  process begin wait for 5 ms; assert false report "timeout" severity failure; end process;

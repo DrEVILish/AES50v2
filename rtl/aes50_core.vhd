@@ -467,11 +467,11 @@ begin
 
 			if core_rst = '1' or audio_clock_ok = '0' then
 				tdm_aux_ready	<= '0';
-				uart_aux_ready	<= '0';
-				uart_aux_rpage	<= '0';
 				tx_started		<= '0';
 			end if;
-			if core_rst = '1' then
+			if core_rst = '1' then				-- a UART page holds bytes already taken from the FIFO: keep it
+				uart_aux_ready	<= '0';
+				uart_aux_rpage	<= '0';
 				tx_blk_sync		<= (others => '0');
 				tdm_aux_sync	<= (others => '0');
 			end if;
@@ -581,6 +581,9 @@ begin
 						phase <= phase + 1;
 					end if;
 				end if;
+				-- shortcut: a frame that vanishes without an error pulse (no carrier, bad preamble) is covered by the
+				-- RX watchdog (rx_rst marks the stream lost) only while wd_aes_rx_dv_timeout_i is below two frame
+				-- starts (~11600 clocks at 48k / 44.1k); add a block-gap timer here if it is ever set higher
 				if rx_frame_err = '1' or (rx_blk_done = '1' and rx_blk_ok = '0') then
 					lost <= '1';
 				end if;
@@ -592,7 +595,7 @@ begin
 					resync <= lost;
 					lost <= '0';
 				end if;
-				if rx_rst = '1' then active <= '0'; lost <= '0'; resync <= '0'; end if;
+				if rx_rst = '1' then active <= '0'; lost <= '1'; resync <= '0'; end if;	-- decoder keeps its validated bytes
 			end if;
 		end process;
 		-- aux words 0 and 44 start an Ethernet frame (scrambler reset)
@@ -601,7 +604,7 @@ begin
 		u_dec : entity work.aes50_aux_uart_dec
 			generic map (G_FIFO_AW => G_UART_FIFO_AW)
 			port map (
-				clk_i => clk50_i, rst_i => rx_rst,
+				clk_i => clk50_i, rst_i => core_rst,
 				aux_we_i => dec_we, aux_data_i => rd_data, aux_start_i => uart_dec_start,
 				aux_resync_i => dec_resync,
 				clks_per_bit_i => uart_clks_per_bit_i, uart_o => uart_o, overflow_o => dec_overflow);

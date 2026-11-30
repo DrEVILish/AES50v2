@@ -62,13 +62,12 @@ end entity;
 
 architecture rtl of aes50_aux_uart_dec is
 
-	signal in_overflow, out_overflow : std_logic;
-	-- input FIFO (word + start marker); the decoder needs 16 clocks per word
+	signal in_overflow		: std_logic := '0';
+	signal out_overflow		: std_logic;
+	-- one-word input buffer: the decoder takes a word in 17 clocks, aes50_core writes one every 20 clocks
 	signal in_word			: std_logic_vector(17 downto 0);		-- resync & aux word & start marker
-	signal in_rd			: std_logic;
-	signal in_data			: std_logic_vector(17 downto 0);
-	signal in_empty			: std_logic;
-	signal fetch_step		: natural range 0 to 2;
+	signal hold				: std_logic_vector(17 downto 0);
+	signal hold_v			: std_logic;
 
 	-- bit processing
 	signal busy				: std_logic;						-- a word is being processed
@@ -99,11 +98,6 @@ begin
 	overflow_o <= in_overflow or out_overflow;
 	in_word <= aux_resync_i & aux_data_i & aux_start_i;
 
-	u_in : entity work.aes50_fifo
-		generic map (G_AW => 4, G_DW => 18)
-		port map (clk_i => clk_i, rst_i => rst_i, wr_en_i => aux_we_i, wr_data_i => in_word,
-				  rd_en_i => in_rd, rd_data_o => in_data, empty_o => in_empty, count_o => open, overflow_o => in_overflow);
-
 	process (clk_i)
 		variable cur_bit	: std_logic;
 		variable win		: std_logic_vector(10 downto 0);
@@ -112,32 +106,29 @@ begin
 		variable dbit		: std_logic;
 	begin
 		if rising_edge(clk_i) then
-			in_rd		<= '0';
 			byte_valid	<= '0';
+			in_overflow	<= '0';
 
-			-- fetch the next word (read data is valid two clocks after rd_en)
-			case fetch_step is
-				when 0 =>
-					if busy = '0' and in_empty = '0' then
-						in_rd		<= '1';
-						fetch_step	<= 1;
-					end if;
-				when 1 =>
-					fetch_step <= 2;
-				when 2 =>
-					word_reg	<= in_data(16 downto 1);
-					word_start	<= in_data(0);
-					bit_idx		<= 0;
-					busy		<= '1';
-					fetch_step	<= 0;
-					if in_data(17) = '1' then			-- the stream has a gap: wait for the next delimiter
-						window		<= (others => '0');
-						ones_cnt	<= 0;
-						flush_cnt	<= 0;
-						byte_bit	<= 0;
-						synced		<= '0';
-					end if;
-			end case;
+			-- take the buffered word; a new word may arrive in the same clock
+			if busy = '0' and hold_v = '1' then
+				word_reg	<= hold(16 downto 1);
+				word_start	<= hold(0);
+				bit_idx		<= 0;
+				busy		<= '1';
+				hold_v		<= '0';
+				if hold(17) = '1' then				-- the stream has a gap: wait for the next delimiter
+					window		<= (others => '0');
+					ones_cnt	<= 0;
+					flush_cnt	<= 0;
+					byte_bit	<= 0;
+					synced		<= '0';
+				end if;
+			end if;
+			if aux_we_i = '1' then
+				if hold_v = '1' and busy = '1' then in_overflow <= '1'; end if;	-- words faster than 1 per 17 clocks
+				hold	<= in_word;
+				hold_v	<= '1';
+			end if;
 
 			if busy = '1' then
 				cur_bit	:= word_reg(bit_idx);
@@ -196,7 +187,7 @@ begin
 
 			if rst_i = '1' then
 				busy		<= '0';
-				fetch_step	<= 0;
+				hold_v		<= '0';
 				window		<= (others => '0');
 				descrambler	<= (others => '0');
 				ones_cnt	<= 0;

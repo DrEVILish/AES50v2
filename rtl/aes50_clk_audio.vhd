@@ -72,7 +72,6 @@ architecture rtl of aes50_clk_audio is
 	-- sync signal generator: 16 PLL clocks per 64*fs period
 	signal sync_phase			: unsigned(3 downto 0);		-- position inside the 64*fs period
 	signal sync_period_cnt		: unsigned(16 downto 0);	-- 64*fs periods, wraps every 2048 samples
-	signal assm_hold_cnt		: unsigned(3 downto 0);		-- stretches the ASSM start (v1 timing)
 	signal assm_armed			: std_logic;				-- ASSM requested, pulses not finished yet
 	signal assm_pulse			: unsigned(1 downto 0);		-- 0 normal, 1 short pulse, 2 long pulse
 	signal assm_self_toggle		: std_logic;
@@ -104,7 +103,6 @@ begin
 			sync_period_cnt		<= to_unsigned(G_ASSM_INIT, 17);
 			assm_armed			<= '0';
 			assm_pulse			<= "00";
-			assm_hold_cnt		<= (others => '0');
 			assm_self_toggle	<= '0';
 			assm_remote_toggle	<= '0';
 			sync_in_high_cnt	<= (others => '0');
@@ -175,10 +173,7 @@ begin
 			-- ASSM every 2048 samples: request one short and one long pulse
 			if (sys_mode_i = "01" or (sys_mode_i(1) = '1' and wclk_align_left = 0)) and
 			   sync_period_cnt = 0 and sync_phase = 0 then
-				assm_hold_cnt		<= to_unsigned(10, 4);
-			elsif assm_hold_cnt /= 0 then
-				assm_hold_cnt	<= assm_hold_cnt - 1;
-				assm_armed		<= '1';
+				assm_armed		<= '1';				-- the pulses start at the next sync_phase 0, as v1
 			elsif assm_pulse = 2 and assm_armed = '1' and sync_phase = 15 then
 				assm_armed		<= '0';
 			end if;
