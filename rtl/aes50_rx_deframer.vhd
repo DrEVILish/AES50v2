@@ -236,6 +236,7 @@ architecture rtl of aes50_rx_deframer is
 		end if;
 	end procedure;
 
+	signal skip_err			: std_logic := '0';		-- FEC 48k: a frame skipped during the drain, reported at its end
 begin
 
 	sync_o <= synced;
@@ -318,7 +319,12 @@ begin
 					if rx_dv_r = '1' and rxd_r = "01" then
 						if G_FEC_ENABLE and (drain_active = '1' or drain_finishing = '1') then
 							state		<= S_SKIP;
-							frame_err_o	<= '1';
+							-- 48k: report it with frame N's completion, so it marks the gap after N (not before it)
+							if fs48_i = '1' and not (drain_finishing = '1' and aux_wr_left = 0) then
+								skip_err <= '1';
+							else
+								frame_err_o <= '1';
+							end if;
 							-- shortcut: row-10 FEC drain needs 405 clocks (~8.1 us) IFG; an earlier frame is dropped (44.1k: resync at ASSM)
 							if fs48_i = '0' then
 								block_ok	<= '0';
@@ -869,6 +875,10 @@ begin
 			-- complete the FEC frame once row 10's final aux writes have drained
 			if G_FEC_ENABLE and drain_finishing = '1' and aux_wr_left = 0 then
 				drain_finishing <= '0';
+				if skip_err = '1' then
+					frame_err_o	<= '1';
+					skip_err	<= '0';
+				end if;
 				fec_recovered := (drain_fcs_full_ok = '0') and (drain_fcs_short_ok = '0') and
 								 (frame_fec_uncorr = '0') and (drain_short_bypass = '0');
 				frame_good := (drain_fcs_full_ok = '1') or (drain_fcs_short_ok = '1') or fec_recovered;
@@ -937,6 +947,7 @@ begin
 			row_addr <= block_base + mul48(row_sample, G_AW);
 
 			if rst_i = '1' then
+				skip_err			<= '0';
 				state				<= S_IDLE;
 				synced				<= '0';
 				second_half			<= '0';
