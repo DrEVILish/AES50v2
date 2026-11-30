@@ -152,7 +152,8 @@ begin
 
 			frame_start := word_bit = 0 and (word_idx = 0 or word_idx = C_AUX_WORDS_PER_FRAME);
 
-			if active = '1' then
+			-- the fetch states emit no bit and finish even after the block's last word: the FIFO has already popped
+			if active = '1' or state = S_FETCH1 or state = S_FETCH2 then
 				case state is
 					when S_DELIM =>
 						ones_cnt <= 0;

@@ -102,7 +102,7 @@ entity aes50_par_core is
 		tx_started_o			: out std_logic;		-- TX blocks are being sent
 		tx_frame_o				: out std_logic;
 		rx_frame_ok_o			: out std_logic;
-		rx_frame_err_o			: out std_logic;		-- bad FCS or cut short
+		rx_frame_err_o			: out std_logic;		-- bad header, bad FCS or cut short
 		rx_fec_corr_o			: out std_logic;		-- bad-FCS frame recovered by SECDED FEC (G_FEC_ENABLE)
 		rx_fec_uncorr_o			: out std_logic;		-- bad-FCS frame with uncorrectable row error (G_FEC_ENABLE)
 		rx_block_o				: out std_logic;		-- a block was streamed out
@@ -324,6 +324,8 @@ begin
 	process (clk50_i)
 		variable frame_start, half_start : boolean;
 		variable slot : unsigned(AW - 1 downto 0);
+		variable page_done : boolean;
+		variable done_page : std_logic;
 	begin
 		if rising_edge(clk50_i) then
 			sq_sync		<= sq_sync(1 downto 0) & aud_sq;
@@ -343,6 +345,25 @@ begin
 			if assm_sync(2) /= assm_sync(1) then
 				assm_pending <= '1';
 			end if;
+
+			-- aux words of the page being filled (before the block start below, which takes priority)
+			txa_we <= '0';
+			if aux_tx_we_i = '1' and fill_busy = '1' then
+				txa_we		<= '1';
+				txa_waddr	<= aux_addr(fill_page, fill_cnt);
+				txa_wdata	<= aux_tx_data_i;
+				fill_cnt	<= fill_cnt + 1;
+				if fill_cnt = C_AUX_WORDS_PER_FRAME - 1 then
+					fill_busy	<= '0';
+					ready		<= '1';
+					ready_page	<= fill_page;
+				end if;
+			end if;
+
+			-- a page completed on the block-start clock itself still goes with this block
+			page_done := aux_tx_we_i = '1' and fill_busy = '1' and fill_cnt = C_AUX_WORDS_PER_FRAME - 1;
+			if page_done then done_page := fill_page; else done_page := ready_page; end if;
+
 			if frame_start then
 				half <= '0';
 				-- the block grid runs all the time; blocks are only formed and sent while tx_active
@@ -355,12 +376,12 @@ begin
 							framer_start	<= '1';
 							framer_base		<= tx_block_addr;
 							if tx_block_cnt = 0 then framer_assm <= '1'; else framer_assm <= '0'; end if;
-							framer_auxv		<= ready;
-							send_page		<= ready_page;
+							if ready = '1' or page_done then framer_auxv <= '1'; else framer_auxv <= '0'; end if;
+							send_page		<= done_page;
 							ready			<= '0';
 							-- the producer fills the other page for the next block
 							aux_tx_req_o	<= '1';
-							fill_page		<= not ready_page;
+							fill_page		<= not done_page;
 							fill_cnt		<= (others => '0');
 							fill_busy		<= '1';
 						end if;
@@ -401,20 +422,6 @@ begin
 				txr_we		<= '1';
 				txr_waddr	<= tx_frame_addr + slot;
 				txr_wdata	<= par_in_sample_i;
-			end if;
-
-			-- aux words of the page being filled
-			txa_we <= '0';
-			if aux_tx_we_i = '1' and fill_busy = '1' then
-				txa_we		<= '1';
-				txa_waddr	<= aux_addr(fill_page, fill_cnt);
-				txa_wdata	<= aux_tx_data_i;
-				fill_cnt	<= fill_cnt + 1;
-				if fill_cnt = C_AUX_WORDS_PER_FRAME - 1 then
-					fill_busy	<= '0';
-					ready		<= '1';
-					ready_page	<= fill_page;
-				end if;
 			end if;
 
 			if core_rst = '1' then

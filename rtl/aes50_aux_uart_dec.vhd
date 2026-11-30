@@ -34,6 +34,8 @@
 -- (word with start marker), as the encoder does.  Difference to v1: there
 -- this reset was lost when the frame started inside a packet (it was
 -- overwritten by the payload processing in the same clock).
+-- A word with aux_resync_i follows lost blocks: the partial byte is dropped
+-- and no byte is output until the next delimiter (instead of misaligned bytes).
 
 library ieee;
 use ieee.std_logic_1164.all;
@@ -50,6 +52,7 @@ entity aes50_aux_uart_dec is
 		aux_we_i		: in  std_logic;		-- received aux words in stream order
 		aux_data_i		: in  std_logic_vector(15 downto 0);
 		aux_start_i		: in  std_logic;		-- first word of an Ethernet frame
+		aux_resync_i	: in  std_logic := '0';	-- with a word: blocks before it were lost, drop the partial byte
 
 		clks_per_bit_i	: in  natural range 0 to 65535;
 		uart_o			: out std_logic;
@@ -61,9 +64,9 @@ architecture rtl of aes50_aux_uart_dec is
 
 	signal in_overflow, out_overflow : std_logic;
 	-- input FIFO (word + start marker); the decoder needs 16 clocks per word
-	signal in_word			: std_logic_vector(16 downto 0);		-- aux word & start marker
+	signal in_word			: std_logic_vector(17 downto 0);		-- resync & aux word & start marker
 	signal in_rd			: std_logic;
-	signal in_data			: std_logic_vector(16 downto 0);
+	signal in_data			: std_logic_vector(17 downto 0);
 	signal in_empty			: std_logic;
 	signal fetch_step		: natural range 0 to 2;
 
@@ -94,10 +97,10 @@ architecture rtl of aes50_aux_uart_dec is
 begin
 
 	overflow_o <= in_overflow or out_overflow;
-	in_word <= aux_data_i & aux_start_i;
+	in_word <= aux_resync_i & aux_data_i & aux_start_i;
 
 	u_in : entity work.aes50_fifo
-		generic map (G_AW => 4, G_DW => 17)
+		generic map (G_AW => 4, G_DW => 18)
 		port map (clk_i => clk_i, rst_i => rst_i, wr_en_i => aux_we_i, wr_data_i => in_word,
 				  rd_en_i => in_rd, rd_data_o => in_data, empty_o => in_empty, count_o => open, overflow_o => in_overflow);
 
@@ -127,6 +130,13 @@ begin
 					bit_idx		<= 0;
 					busy		<= '1';
 					fetch_step	<= 0;
+					if in_data(17) = '1' then			-- the stream has a gap: wait for the next delimiter
+						window		<= (others => '0');
+						ones_cnt	<= 0;
+						flush_cnt	<= 0;
+						byte_bit	<= 0;
+						synced		<= '0';
+					end if;
 			end case;
 
 			if busy = '1' then

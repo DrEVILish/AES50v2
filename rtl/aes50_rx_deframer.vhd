@@ -79,7 +79,7 @@ entity aes50_rx_deframer is
 		blk_assm_o		: out std_logic;				-- block started with an ASSM frame
 
 		frame_ok_o		: out std_logic;				-- pulse per frame with good FCS (or FEC-recovered)
-		frame_err_o		: out std_logic;				-- pulse per frame with bad FCS / truncated (unrecoverable)
+		frame_err_o		: out std_logic;				-- pulse per frame with a bad header / bad FCS / truncated (unrecoverable)
 		-- pulse per good frame that ended one 32-bit word early (the frames of the AES50 v1 IP and
 		-- its forks: row 10's global parity block missing, its FCS right after row 10 block 30; 1430 bytes after
 		-- the SFD instead of 1434). Such a frame is accepted (frame_ok_o too): the receiver never uses parity.
@@ -442,7 +442,13 @@ begin
 							end if;
 						end if;
 						if header_ok = '0' or not hdr_crc_ok then
-							state <= S_SKIP;
+							state		<= S_SKIP;
+							frame_err_o	<= '1';
+							block_ok	<= '0';
+							if fs48_i = '0' then			-- a lost half loses the two-frame phase; wait for ASSM
+								synced		<= '0';
+								second_half	<= '0';
+							end if;
 						else
 							state <= S_PAYLOAD;
 							if frame_assm = '1' then			-- an ASSM frame starts a block
