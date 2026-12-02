@@ -1,4 +1,4 @@
--- tb_par_auxedge.vhd (OpenProSeries): aes50_par_core aux page handover on the block-start clock. The setup is
+-- tb_par_auxedge.vhd: aes50_par_core aux page handover on the block-start clock. The setup is
 -- tb_par_loop's (master A <-> slave B, 48k then 96k), but A's aux producer writes the last word (43) of every page
 -- exactly on the clk50 cycle where the next block starts. That page must still go with the starting block and the
 -- next request must be filled from word 0: B must receive consecutive aux words and every period bit-exact.
