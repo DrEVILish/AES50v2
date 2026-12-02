@@ -134,9 +134,13 @@ architecture rtl of aes50_tx_framer is
 	signal idle_phase			: unsigned(3 downto 0);		-- position in the 11-bit idle delimiter
 
 	-- parity accumulators: one 32-bit word per parity block, rotated by one
-	-- dibit per clock so that the dibit for the current position is at (1..0)
+	-- dibit per clock (pipelined 1 clock after out_dibit to break the clk50 critical path,
+	-- so the completed dibit for the current position sits at (3 downto 2))
 	signal parity_acc			: parity_acc_t;				-- blocks 15/23/27/29/30
 	signal global_acc			: std_logic_vector(31 downto 0);	-- block 31
+	signal par_upd_en			: std_logic;
+	signal par_upd_blk			: unsigned(4 downto 0);
+	signal par_upd_is_data		: std_logic;
 
 	-- output stage: out_kind/out_dibit are produced by the state machine, the
 	-- following register stage drives RMII and updates the CRC
@@ -195,6 +199,7 @@ begin
 		if rising_edge(clk_i) then
 
 			frame_o			<= '0';
+			par_upd_en		<= '0';
 			start_fetch		:= false;
 			start_aux_load	:= false;
 
@@ -300,34 +305,20 @@ begin
 						when K_AUDIO	=> dibit := pair_bit(pair_a, pair_b, bit1_idx) & pair_bit(pair_a, pair_b, bit0_idx);
 						when K_AUX_EVEN	=> dibit := aux_lc24(1 downto 0);
 						when K_AUX_ODD	=> dibit := aux_lc25(1 downto 0);
-						when K_PARITY	=> dibit := not parity_acc(parity_sel)(1 downto 0);
-						when others		=> dibit := not global_acc(1 downto 0);
+						when K_PARITY	=> dibit := not parity_acc(parity_sel)(3 downto 2);
+						when others		=> dibit := not global_acc(3 downto 2);
 					end case;
 
 					out_kind	<= OUT_DATA;
 					out_dibit	<= dibit;
 
-					-- parity accumulators: a data block contributes to every parity
-					-- block whose '0' bit is also '0' in the data block number;
-					-- block 0 starts the accumulation of a new row
-					for k in 0 to 4 loop
-						if (blk_kind = K_AUDIO or blk_kind = K_AUX_EVEN or blk_kind = K_AUX_ODD) and block_idx(k) = '0' then
-							if block_idx = 0 then
-								parity_acc(k) <= dibit & parity_acc(k)(31 downto 2);
-							else
-								parity_acc(k) <= (parity_acc(k)(1 downto 0) xor dibit) & parity_acc(k)(31 downto 2);
-							end if;
-						else
-							parity_acc(k) <= parity_acc(k)(1 downto 0) & parity_acc(k)(31 downto 2);
-						end if;
-					end loop;
-					-- global parity: all blocks 0..30, including the parity blocks
-					if block_idx = 0 then
-						global_acc <= dibit & global_acc(31 downto 2);
-					elsif block_idx /= 31 then
-						global_acc <= (global_acc(1 downto 0) xor dibit) & global_acc(31 downto 2);
+					-- schedule parity accumulation for the next clock from registered out_dibit
+					par_upd_en	<= '1';
+					par_upd_blk	<= block_idx;
+					if blk_kind = K_AUDIO or blk_kind = K_AUX_EVEN or blk_kind = K_AUX_ODD then
+						par_upd_is_data <= '1';
 					else
-						global_acc <= global_acc(1 downto 0) & global_acc(31 downto 2);
+						par_upd_is_data <= '0';
 					end if;
 
 					if blk_kind = K_AUX_EVEN then
@@ -418,6 +409,30 @@ begin
 					end if;
 
 			end case;
+
+			-- ----------------------------------------------------------------
+			-- pipelined parity accumulators: fed by registered out_dibit from the
+			-- previous cycle to avoid the pair_bit -> blk_kind -> 6x XOR path
+			if par_upd_en = '1' then
+				for k in 0 to 4 loop
+					if par_upd_is_data = '1' and par_upd_blk(k) = '0' then
+						if par_upd_blk = 0 then
+							parity_acc(k) <= out_dibit & parity_acc(k)(31 downto 2);
+						else
+							parity_acc(k) <= (parity_acc(k)(1 downto 0) xor out_dibit) & parity_acc(k)(31 downto 2);
+						end if;
+					else
+						parity_acc(k) <= parity_acc(k)(1 downto 0) & parity_acc(k)(31 downto 2);
+					end if;
+				end loop;
+				if par_upd_blk = 0 then
+					global_acc <= out_dibit & global_acc(31 downto 2);
+				elsif par_upd_blk /= 31 then
+					global_acc <= (global_acc(1 downto 0) xor out_dibit) & global_acc(31 downto 2);
+				else
+					global_acc <= global_acc(1 downto 0) & global_acc(31 downto 2);
+				end if;
+			end if;
 
 			-- ----------------------------------------------------------------
 			-- sample fetch: 4 reads (channel a/b of pair 0 and pair 1), the
@@ -534,6 +549,8 @@ begin
 				rmii_txd_o		<= "00";
 				fetch_step		<= (others => '0');
 				aux_load_step	<= (others => '0');
+				aux_addr_o		<= (others => '0');
+				par_upd_en		<= '0';
 				user_octet		<= x"00";
 			end if;
 		end if;

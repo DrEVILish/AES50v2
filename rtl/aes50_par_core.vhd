@@ -52,7 +52,9 @@ entity aes50_par_core is
 		-- read-ahead word, so it must be > 44; 128 (256-word RAMs) is the original size, 48 is enough at 48k / 96k.
 		G_AUX_WORDS_PER_PAGE	: positive := 128;
 		G_FEC_ENABLE			: boolean := false;		-- true: AES50-2011 row-level SECDED FEC on RX
-		G_STRICT_ASSM_PAIR		: boolean := false		-- true: require short (6/16) -> long (10/16) ASSM pulse pair
+		G_STRICT_ASSM_PAIR		: boolean := false;		-- true: require short/long ASSM pulse pair
+		G_STRICT_HEADER			: boolean := false;		-- true: require exact v3.1 / 0x01|0x11 / 0x00 / 0x00 header octets
+		G_MDIX_SEED				: std_logic_vector(10 downto 0) := "10110101011"
 	);
 	port (
 		clk50_i					: in  std_logic;
@@ -102,7 +104,7 @@ entity aes50_par_core is
 		tx_started_o			: out std_logic;		-- TX blocks are being sent
 		tx_frame_o				: out std_logic;
 		rx_frame_ok_o			: out std_logic;
-		rx_frame_err_o			: out std_logic;		-- one per lost frame: bad header, bad FCS, cut short, skipped in the FEC drain
+		rx_frame_err_o			: out std_logic;		-- one per lost frame: bad header, bad FCS, or cut short
 		rx_fec_corr_o			: out std_logic;		-- bad-FCS frame recovered by SECDED FEC (G_FEC_ENABLE)
 		rx_fec_uncorr_o			: out std_logic;		-- bad-FCS frame with uncorrectable row error (G_FEC_ENABLE)
 		rx_block_o				: out std_logic;		-- a block was streamed out
@@ -151,6 +153,7 @@ architecture rtl of aes50_par_core is
 	signal audio_rst		: std_logic;
 
 	signal mdix				: std_logic;
+	signal is_master		: std_logic;
 	signal audio_clock_ok	: std_logic;
 	signal clock_ok		: std_logic;			-- sync pairs active and PLL locked (no settle time)
 	signal grid_ok			: std_logic;			-- an ASSM was seen with clock_ok: the block grid is known
@@ -278,9 +281,12 @@ begin
 	audio_rst <= audio_rst_sync(1);
 
 	-- ================================================================ link supervision and sync signal
+	is_master <= '0' when sys_mode_i = "00" else '1';
+
 	u_link : entity work.aes50_link_ctrl
+		generic map (G_MDIX_SEED => G_MDIX_SEED)
 		port map (
-			clk_i => clk50_i, rst_i => core_rst,
+			clk_i => clk50_i, rst_i => core_rst, is_master_i => is_master,
 			aes_clk_a_rx_i => aes50_clk_a_rx_i, aes_clk_b_rx_i => aes50_clk_b_rx_i,
 			pll_lock_n_i => pll_lock_n_i, rx_dv_i => rmii_crs_dv_i,
 			wd_aes_clk_timeout_i => G_WD_CLK, wd_aes_rx_dv_timeout_i => G_WD_RX_DV,
@@ -474,7 +480,7 @@ begin
 
 	-- ================================================================ RX
 	u_deframer : entity work.aes50_rx_deframer
-		generic map (G_AW => AW, G_FEC_ENABLE => G_FEC_ENABLE)
+		generic map (G_AW => AW, G_FEC_ENABLE => G_FEC_ENABLE, G_STRICT_HEADER => G_STRICT_HEADER)
 		port map (
 			clk_i => clk50_i, rst_i => rx_rst, fs48_i => '1', fs96_i => fs96_i,
 			rmii_crs_dv_i => rmii_crs_dv_i, rmii_rxd_i => rmii_rxd_i,

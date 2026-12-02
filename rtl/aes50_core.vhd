@@ -60,7 +60,9 @@ entity aes50_core is
 		G_TX_LEAD_ADJ		: integer := 0;			-- TX block alignment against the ASSM (frames)
 		G_SIM_ASSM_SAMPLES	: natural := 2048;		-- simulation only: shorter ASSM period
 		G_FEC_ENABLE		: boolean := false;		-- true: AES50-2011 row-level SECDED FEC on RX
-		G_STRICT_ASSM_PAIR	: boolean := false		-- true: require short (6/16) -> long (10/16) ASSM pulse pair
+		G_STRICT_ASSM_PAIR	: boolean := false;		-- true: require short/long ASSM pulse pair
+		G_STRICT_HEADER		: boolean := false;		-- true: require exact v3.1 / 0x01|0x11 / 0x00 / 0x00 header octets
+		G_MDIX_SEED			: std_logic_vector(10 downto 0) := "10110101011"
 	);
 	port (
 		--clk and reset
@@ -115,7 +117,7 @@ entity aes50_core is
 		aes_ok_o							: out std_logic;
 		-- one clk50 pulse per received block that was dropped because a frame of it had a bad FCS; its
 		-- audio is not played, the TDM / I2S output carries zeros for that block instead. A frame lost before its FCS
-		-- (bad header, cut short, skipped in the FEC drain) gives no block and no pulse here; it plays zeros as well
+		-- (bad header or cut short) gives no block and no pulse here; it plays zeros as well
 		rx_blk_drop_o						: out std_logic;
 		-- AES50-2011 FEC status pulses (active when G_FEC_ENABLE = true)
 		rx_fec_corr_o						: out std_logic;
@@ -155,7 +157,26 @@ architecture rtl of aes50_core is
 		if c then return a; else return b; end if;
 	end function;
 
+	function sel_str(c : boolean; a, b : string) return string is
+	begin
+		if c then return a; else return b; end if;
+	end function;
+
 	constant AW				: natural := sel(G_SUPPORT_44K1, 10, 9);	-- sample RAM address width
+	constant AUX2_AW		: natural := sel(G_SUPPORT_44K1, 8, 7);		-- 2-page aux RAM address width
+	constant AUX2_DEPTH		: natural := sel(G_SUPPORT_44K1, 256, 96);	-- 48k-only needs 2 * 48 words (vs 2 * 88)
+	constant AUX2_STYLE		: string  := sel_str(G_SUPPORT_44K1, "auto", "distributed");
+
+	function aux2_addr(page : std_logic; word : unsigned(6 downto 0)) return unsigned is
+	begin
+		if G_SUPPORT_44K1 then
+			return resize(page & word, AUX2_AW);
+		elsif page = '1' then
+			return resize(to_unsigned(48, 7) + word, AUX2_AW);
+		else
+			return resize(word, AUX2_AW);
+		end if;
+	end function;
 
 	-- multiplicators of the CS2x00 PLL (same as v1)
 	constant MULT_X4		: natural := 4194304;		-- 12.288 / 11.2896 MHz BCLK reference (TDM slave)
@@ -177,6 +198,7 @@ architecture rtl of aes50_core is
 
 	-- ------------------------------------------------------------ link / clocks
 	signal mdix				: std_logic;
+	signal is_master		: std_logic;
 	signal audio_clock_ok	: std_logic;
 	signal rx_ok			: std_logic;
 	signal clk625			: std_logic;
@@ -209,7 +231,7 @@ architecture rtl of aes50_core is
 	signal framer_auxv		: std_logic;
 	signal framer_page		: unsigned(1 downto 0);
 	signal framer_aux_raddr	: unsigned(8 downto 0);					-- page & word (TDM aux RAM)
-	signal uart_aux_raddr	: unsigned(7 downto 0);					-- page & word (UART aux RAM)
+	signal uart_aux_raddr_ram : unsigned(AUX2_AW - 1 downto 0);			-- packed page & word (UART aux RAM)
 	signal framer_aux_addr	: unsigned(6 downto 0);
 	signal framer_aux_data	: std_logic_vector(15 downto 0);
 	signal tx_started		: std_logic;
@@ -226,10 +248,11 @@ architecture rtl of aes50_core is
 	signal tdm_aux_rpage	: unsigned(1 downto 0);
 
 	-- TX aux over UART: page written by the encoder
-	signal uart_aux_we		: std_logic;
-	signal uart_aux_waddr	: unsigned(7 downto 0);
-	signal uart_aux_wdata	: std_logic_vector(15 downto 0);
-	signal uart_aux_rdata	: std_logic_vector(15 downto 0);
+	signal uart_aux_we			: std_logic;
+	signal uart_aux_waddr		: unsigned(7 downto 0);
+	signal uart_aux_waddr_ram	: unsigned(AUX2_AW - 1 downto 0);
+	signal uart_aux_wdata		: std_logic_vector(15 downto 0);
+	signal uart_aux_rdata		: std_logic_vector(15 downto 0);
 	signal uart_enc_req		: std_logic;
 	signal uart_enc_page	: std_logic;
 	signal uart_enc_done	: std_logic;
@@ -244,8 +267,10 @@ architecture rtl of aes50_core is
 	signal rxr_rdata		: std_logic_vector(23 downto 0);
 	signal rxa_we			: std_logic;
 	signal rxa_waddr		: unsigned(7 downto 0);
+	signal rxa_waddr_ram	: unsigned(AUX2_AW - 1 downto 0);
 	signal rxa_wdata		: std_logic_vector(15 downto 0);
 	signal rxa_raddr		: unsigned(7 downto 0);
+	signal rxa_raddr_ram	: unsigned(AUX2_AW - 1 downto 0);
 	signal rxa_rdata		: std_logic_vector(15 downto 0);
 	signal rx_blk_done		: std_logic;
 	signal rx_blk_base		: unsigned(AW - 1 downto 0);
@@ -328,9 +353,12 @@ begin
 	bclk_rst <= bclk_rst_sync(1);
 
 	-- ================================================================ link supervision (clk50)
+	is_master <= '0' when sys_mode_i = "00" else '1';
+
 	u_link : entity work.aes50_link_ctrl
+		generic map (G_MDIX_SEED => G_MDIX_SEED)
 		port map (
-			clk_i => clk50_i, rst_i => core_rst,
+			clk_i => clk50_i, rst_i => core_rst, is_master_i => is_master,
 			aes_clk_a_rx_i => aes50_clk_a_rx_i, aes_clk_b_rx_i => aes50_clk_b_rx_i,
 			pll_lock_n_i => pll_lock_n_i, rx_dv_i => rmii_crs_dv_i,
 			wd_aes_clk_timeout_i => wd_aes_clk_timeout_i, wd_aes_rx_dv_timeout_i => wd_aes_rx_dv_timeout_i,
@@ -384,7 +412,7 @@ begin
 
 	u_tdm : entity work.aes50_tdm_serdes
 		generic map (G_AW => AW, G_FSYNC_DELAY => G_FSYNC_DELAY, G_TX_LEAD_ADJ => G_TX_LEAD_ADJ,
-					 G_ASSM_FRAMES => G_SIM_ASSM_SAMPLES)
+					 G_ASSM_FRAMES => G_SIM_ASSM_SAMPLES, G_TDM_AUX => G_TDM_AUX)
 		port map (
 			bclk_i => bclk_readback_i, wclk_i => wclk_readback_i, rst_i => bclk_rst,
 			fs48_i => fs48, i2s_i => i2s_mode,
@@ -415,9 +443,9 @@ begin
 			port map (wclk_i => bclk_readback_i, we_i => tdm_aux_we, waddr_i => tdm_aux_waddr, wdata_i => tdm_aux_wdata,
 					  rclk_i => clk50_i, raddr_i => framer_aux_raddr, rdata_o => tdm_aux_rdata);
 		u_rx_aux_ram : entity work.aes50_dpram
-			generic map (G_AW => 8, G_DW => 16)
-			port map (wclk_i => clk50_i, we_i => rxa_we, waddr_i => rxa_waddr, wdata_i => rxa_wdata,
-					  rclk_i => bclk_readback_i, raddr_i => rxa_raddr, rdata_o => rxa_rdata);
+			generic map (G_AW => AUX2_AW, G_DW => 16, G_DEPTH => AUX2_DEPTH)
+			port map (wclk_i => clk50_i, we_i => rxa_we, waddr_i => rxa_waddr_ram, wdata_i => rxa_wdata,
+					  rclk_i => bclk_readback_i, raddr_i => rxa_raddr_ram, rdata_o => rxa_rdata);
 	end generate;
 	gen_no_tdm_aux : if not G_TDM_AUX generate
 		tdm_aux_rdata	<= (others => '0');
@@ -471,6 +499,9 @@ begin
 				tx_started		<= '0';
 			end if;
 			if core_rst = '1' then				-- a UART page holds bytes already taken from the FIFO: keep it
+				framer_auxv		<= '0';
+				framer_page		<= (others => '0');
+				uart_enc_page	<= '0';
 				uart_aux_ready	<= '0';
 				uart_aux_rpage	<= '0';
 				tx_blk_sync		<= (others => '0');
@@ -480,7 +511,10 @@ begin
 	end process;
 
 	framer_aux_raddr	<= framer_page & framer_aux_addr;
-	uart_aux_raddr		<= framer_page(0) & framer_aux_addr;
+	uart_aux_raddr_ram	<= aux2_addr(framer_page(0), framer_aux_addr);
+	uart_aux_waddr_ram	<= aux2_addr(uart_aux_waddr(7), uart_aux_waddr(6 downto 0));
+	rxa_waddr_ram		<= aux2_addr(rxa_waddr(7), rxa_waddr(6 downto 0));
+	rxa_raddr_ram		<= aux2_addr(rxa_raddr(7), rxa_raddr(6 downto 0));
 	framer_aux_data <= uart_aux_rdata when (G_UART_AUX and aux_tx_tdm_uart_select_i = '1') else tdm_aux_rdata;
 
 	u_framer : entity work.aes50_tx_framer
@@ -506,9 +540,9 @@ begin
 				aux_we_o => uart_aux_we, aux_addr_o => uart_aux_waddr, aux_data_o => uart_aux_wdata,
 				done_o => uart_enc_done, overflow_o => enc_overflow);
 		u_uart_aux_ram : entity work.aes50_dpram
-			generic map (G_AW => 8, G_DW => 16)
-			port map (wclk_i => clk50_i, we_i => uart_aux_we, waddr_i => uart_aux_waddr, wdata_i => uart_aux_wdata,
-					  rclk_i => clk50_i, raddr_i => uart_aux_raddr, rdata_o => uart_aux_rdata);
+			generic map (G_AW => AUX2_AW, G_DW => 16, G_RAM_STYLE => AUX2_STYLE, G_DEPTH => AUX2_DEPTH)
+			port map (wclk_i => clk50_i, we_i => uart_aux_we, waddr_i => uart_aux_waddr_ram, wdata_i => uart_aux_wdata,
+					  rclk_i => clk50_i, raddr_i => uart_aux_raddr_ram, rdata_o => uart_aux_rdata);
 	end generate;
 	gen_no_uart_enc : if not G_UART_AUX generate
 		enc_overflow <= '0';
@@ -518,7 +552,7 @@ begin
 
 	-- ================================================================ RX deframer (clk50)
 	u_deframer : entity work.aes50_rx_deframer
-		generic map (G_AW => AW, G_FEC_ENABLE => G_FEC_ENABLE)
+		generic map (G_AW => AW, G_FEC_ENABLE => G_FEC_ENABLE, G_STRICT_HEADER => G_STRICT_HEADER)
 		port map (
 			clk_i => clk50_i, rst_i => rx_rst, fs48_i => fs48,
 			rmii_crs_dv_i => rmii_crs_dv_i, rmii_rxd_i => rmii_rxd_i,
@@ -549,10 +583,10 @@ begin
 	end process;
 
 	gen_uart_dec : if G_UART_AUX generate
-		signal rd_addr : unsigned(7 downto 0);
+		signal rd_addr_ram : unsigned(AUX2_AW - 1 downto 0);
 		signal rd_data : std_logic_vector(15 downto 0);
-		signal page : std_logic;
-		signal word_idx : unsigned(6 downto 0);
+		signal page : std_logic := '0';
+		signal word_idx : unsigned(6 downto 0) := (others => '0');
 		signal active : std_logic := '0';
 		signal phase : natural range 0 to 19 := 0;
 		signal dec_we : std_logic;
@@ -562,10 +596,10 @@ begin
 	begin
 		-- Keep unvalidated words private; replay only a good block, at the decoder's word rate.
 		u_validated_aux : entity work.aes50_dpram
-			generic map (G_AW => 8, G_DW => 16)
-			port map (wclk_i => clk50_i, we_i => rxa_we, waddr_i => rxa_waddr, wdata_i => rxa_wdata,
-					  rclk_i => clk50_i, raddr_i => rd_addr, rdata_o => rd_data);
-		rd_addr <= page & word_idx;
+			generic map (G_AW => AUX2_AW, G_DW => 16, G_RAM_STYLE => AUX2_STYLE, G_DEPTH => AUX2_DEPTH)
+			port map (wclk_i => clk50_i, we_i => rxa_we, waddr_i => rxa_waddr_ram, wdata_i => rxa_wdata,
+					  rclk_i => clk50_i, raddr_i => rd_addr_ram, rdata_o => rd_data);
+		rd_addr_ram <= aux2_addr(page, word_idx);
 		dec_we <= '1' when active = '1' and phase = 2 and rx_rst = '0' else '0';
 		process (clk50_i)
 		begin
@@ -596,7 +630,7 @@ begin
 					resync <= lost;
 					lost <= rx_frame_err;			-- an error in this same clock belongs to the next replay
 				end if;
-				if rx_rst = '1' then active <= '0'; lost <= '1'; resync <= '0'; end if;	-- decoder keeps its validated bytes
+				if rx_rst = '1' then active <= '0'; page <= '0'; word_idx <= (others => '0'); lost <= '1'; resync <= '0'; end if;	-- decoder keeps its validated bytes
 			end if;
 		end process;
 		-- aux words 0 and 44 start an Ethernet frame (scrambler reset)

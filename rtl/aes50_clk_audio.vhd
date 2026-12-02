@@ -44,8 +44,8 @@ entity aes50_clk_audio is
 		-- periods after it). 2 = v1 / v2 behaviour; simulations set it near the end to get the first ASSM early
 		-- without changing the ASSM period
 		G_ASSM_INIT			: natural := 2;
-		-- When true, require the AES50-2011 short (6/16) -> long (10/16) pulse pair to trigger assm_remote_tgl_o;
-		-- default false preserves single long-pulse detection for stagebox interoperability.
+		-- When true, require an adjacent AES50-2011 short/long ASSM pulse pair (polarity-agnostic: 6/16->10/16
+		-- or inverted 10/16->6/16) to trigger assm_remote_tgl_o; default false also accepts a single long pulse.
 		G_STRICT_ASSM_PAIR	: boolean := false
 	);
 	port (
@@ -75,11 +75,13 @@ architecture rtl of aes50_clk_audio is
 	signal assm_pulse			: unsigned(1 downto 0);		-- 0 normal, 1 short pulse, 2 long pulse
 	signal assm_self_toggle		: std_logic;
 
-	-- ASSM detection on the received sync signal (long high time)
+	-- ASSM detection on the received sync signal (adjacent short/long pair or long high time)
 	signal sync_in_samples		: std_logic_vector(2 downto 0);	-- last 3 samples: synchronizer + edge detector
 	signal sync_in_high_cnt		: unsigned(6 downto 0);		-- length of the current high phase
+	signal sync_in_low_cnt		: unsigned(6 downto 0);		-- length of the preceding low phase
 	signal sync_in_high			: std_logic;
-	signal sync_in_short_seen	: std_logic;				-- previous pulse was a short ASSM lead-in (4..7 clocks)
+	signal prev_high_cnt		: unsigned(6 downto 0);		-- high length of the preceding pulse
+	signal prev_valid			: std_logic;				-- preceding pulse period was within nominal 64*fs
 	signal assm_remote_toggle	: std_logic;
 
 	-- sys_mode "10": alignment of the ASSM to the external WCLK
@@ -97,6 +99,8 @@ begin
 	assm_remote_tgl_o	<= assm_remote_toggle;
 
 	process (clk_i, rst_i)
+		variable prev_period	: unsigned(7 downto 0);
+		variable pair_hit		: boolean;
 	begin
 		if rst_i = '1' then
 			sync_period_cnt		<= to_unsigned(G_ASSM_INIT, 17);
@@ -105,8 +109,10 @@ begin
 			assm_self_toggle	<= '0';
 			assm_remote_toggle	<= '0';
 			sync_in_high_cnt	<= (others => '0');
+			sync_in_low_cnt		<= (others => '0');
 			sync_in_high		<= '0';
-			sync_in_short_seen	<= '0';
+			prev_high_cnt		<= (others => '0');
+			prev_valid			<= '0';
 			wclk_edge_seen		<= '0';
 			wclk_align_left		<= to_unsigned(1023, 10);
 			aes_clk_gen_o		<= '0';
@@ -118,25 +124,40 @@ begin
 		elsif rising_edge(clk_i) then
 			-- (the input synchronizers sync_in_samples / wclk_samples are not reset, like v1)
 
-			-- -------------------------------------------- received ASSM: high phase > 8/16
+			-- -------------------------------------------- received ASSM: polarity-agnostic pair or high > 8/16
 			sync_in_samples <= sync_in_samples(1 downto 0) & aes_clk_in_i;
 			if sync_in_samples(2 downto 1) = "01" then			-- rising edge
+				prev_period := resize(prev_high_cnt, 8) + resize(sync_in_low_cnt, 8) + 2;
+				if prev_period < 13 or prev_period > 19 then
+					prev_valid <= '0';
+				end if;
 				sync_in_high_cnt	<= (others => '0');
 				sync_in_high		<= '1';
 			elsif sync_in_samples(2 downto 1) = "10" then		-- falling edge
-				if sync_in_high_cnt > 8 then
-					if not G_STRICT_ASSM_PAIR or sync_in_short_seen = '1' then
-						assm_remote_toggle <= not assm_remote_toggle;
-					end if;
-					sync_in_short_seen <= '0';
-				elsif sync_in_high_cnt >= 3 and sync_in_high_cnt <= 6 then
-					sync_in_short_seen <= '1';
+				pair_hit := (prev_valid = '1') and (
+					(prev_high_cnt >= 2 and prev_high_cnt <= 6 and
+					 sync_in_high_cnt >= 8 and sync_in_high_cnt <= 13 and
+					 resize(sync_in_high_cnt, 8) >= resize(prev_high_cnt, 8) + 3) or
+					(prev_high_cnt >= 8 and prev_high_cnt <= 13 and
+					 sync_in_high_cnt >= 2 and sync_in_high_cnt <= 6 and
+					 resize(prev_high_cnt, 8) >= resize(sync_in_high_cnt, 8) + 3));
+				if pair_hit or (not G_STRICT_ASSM_PAIR and sync_in_high_cnt > 8) then
+					assm_remote_toggle <= not assm_remote_toggle;
+					prev_valid <= '0';
 				else
-					sync_in_short_seen <= '0';
+					prev_high_cnt <= sync_in_high_cnt;
+					prev_valid <= '1';
 				end if;
-				sync_in_high <= '0';
-			elsif sync_in_high = '1' and sync_in_high_cnt /= 127 then
-				sync_in_high_cnt <= sync_in_high_cnt + 1;
+				sync_in_high	<= '0';
+				sync_in_low_cnt	<= (others => '0');
+			elsif sync_in_high = '1' then
+				if sync_in_high_cnt /= 127 then
+					sync_in_high_cnt <= sync_in_high_cnt + 1;
+				end if;
+			else
+				if sync_in_low_cnt /= 127 then
+					sync_in_low_cnt <= sync_in_low_cnt + 1;
+				end if;
 			end if;
 
 			-- -------------------------------------------- self generated ASSM

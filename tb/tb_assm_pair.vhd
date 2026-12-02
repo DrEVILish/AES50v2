@@ -19,6 +19,8 @@ architecture sim of tb_assm_pair is
 	signal gen_sync		: std_logic;
 	signal gen_self		: std_logic;
 	signal tgl_loop		: std_logic;
+	signal cnt_leg		: natural := 0;
+	signal cnt_str		: natural := 0;
 
 	procedure say(s : string) is
 		variable l : line;
@@ -56,9 +58,17 @@ begin
 			wclk_readback_i => '0', mclk_o => open, bclk_o => open, wclk_o => open
 		);
 
+	process (tgl_legacy) begin
+		if tgl_legacy = '0' or tgl_legacy = '1' then cnt_leg <= cnt_leg + 1; end if;
+	end process;
+	process (tgl_strict) begin
+		if tgl_strict = '0' or tgl_strict = '1' then cnt_str <= cnt_str + 1; end if;
+	end process;
+
 	process
 		variable errors : natural := 0;
-		variable prev_leg, prev_str, prev_loop : std_logic;
+		variable prev_loop : std_logic;
+		variable c0_leg, c0_str : natural;
 
 		procedure pulse(hi_clks : natural; lo_clks : natural) is
 		begin
@@ -72,6 +82,18 @@ begin
 		begin
 			for i in 1 to 6 loop wait until falling_edge(clk); end loop;
 		end procedure;
+
+		procedure idle_clocks(n : natural) is
+		begin
+			for k in 1 to n loop pulse(8, 8); end loop;
+			settle;
+		end procedure;
+
+		procedure snap is
+		begin
+			c0_leg := cnt_leg;
+			c0_str := cnt_str;
+		end procedure;
 	begin
 		rst <= '1'; sync_in <= '0';
 		for i in 1 to 10 loop wait until falling_edge(clk); end loop;
@@ -79,56 +101,123 @@ begin
 		for i in 1 to 5 loop wait until falling_edge(clk); end loop;
 
 		-- 1. Normal 8/16 pulses: neither detector should toggle
-		prev_leg := tgl_legacy; prev_str := tgl_strict;
+		snap;
 		for k in 1 to 4 loop pulse(8, 8); end loop;
 		settle;
-		if tgl_legacy /= prev_leg or tgl_strict /= prev_str then
+		if cnt_leg /= c0_leg or cnt_str /= c0_str then
 			errors := errors + 1; say("FAIL detail: normal 8/16 pulses triggered ASSM");
 		end if;
 
-		-- 2. Stray single long 10/16 pulse: legacy toggles, strict rejects
-		prev_leg := tgl_legacy; prev_str := tgl_strict;
+		-- 2. Stray single long 10/16 pulse: legacy toggles once, strict rejects
+		idle_clocks(2); snap;
 		pulse(10, 6);
 		settle;
-		if tgl_legacy = prev_leg then
+		if cnt_leg /= c0_leg + 1 then
 			errors := errors + 1; say("FAIL detail: legacy mode missed single long pulse");
 		end if;
-		if tgl_strict /= prev_str then
+		if cnt_str /= c0_str then
 			errors := errors + 1; say("FAIL detail: strict mode accepted stray single long pulse");
 		end if;
 
 		-- 3. Short 6/16 -> normal 8/16 -> long 10/16: strict must reject (non-adjacent)
-		prev_leg := tgl_legacy; prev_str := tgl_strict;
+		idle_clocks(2); snap;
 		pulse(6, 10);
 		pulse(8, 8);
 		pulse(10, 6);
 		settle;
-		if tgl_legacy = prev_leg then
+		if cnt_leg /= c0_leg + 1 then
 			errors := errors + 1; say("FAIL detail: legacy mode missed separated long pulse");
 		end if;
-		if tgl_strict /= prev_str then
+		if cnt_str /= c0_str then
 			errors := errors + 1; say("FAIL detail: strict mode accepted non-adjacent short/long pulses");
 		end if;
 
-		-- 4. Valid AES50-2011 pair: short 6/16 -> long 10/16: both must toggle
-		prev_leg := tgl_legacy; prev_str := tgl_strict;
+		-- 4. Valid AES50-2011 pair: short 6/16 -> long 10/16: both toggle once
+		idle_clocks(2); snap;
 		pulse(6, 10);
 		pulse(10, 6);
 		settle;
-		if tgl_legacy = prev_leg or tgl_strict = prev_str then
-			errors := errors + 1; say("FAIL detail: valid 6/16 -> 10/16 pair not detected");
+		if cnt_leg /= c0_leg + 1 or cnt_str /= c0_str + 1 then
+			errors := errors + 1; say("FAIL detail: valid 6/16 -> 10/16 pair not detected once");
 		end if;
 
-		-- 5. Jittered pair (5/16 -> 11/16): both must toggle
-		prev_leg := tgl_legacy; prev_str := tgl_strict;
+		-- 5. Narrowed pair (5/16 -> 9/16) and (6/16 -> 9/16): both must toggle once (1-clock pulse narrowing margin)
+		idle_clocks(2); snap;
 		pulse(5, 11);
+		pulse(9, 7);
+		settle;
+		if cnt_leg /= c0_leg + 1 or cnt_str /= c0_str + 1 then
+			errors := errors + 1; say("FAIL detail: narrowed 5/16 -> 9/16 pair not detected once");
+		end if;
+		idle_clocks(2); snap;
+		pulse(6, 10);
+		pulse(9, 7);
+		settle;
+		if cnt_leg /= c0_leg + 1 or cnt_str /= c0_str + 1 then
+			errors := errors + 1; say("FAIL detail: narrowed 6/16 -> 9/16 pair not detected once");
+		end if;
+
+		-- 6. Widened skewed normal clocks (9/7) must not trigger; widened 7/9 -> 11/5 ASSM triggers both once
+		idle_clocks(2); snap;
+		for k in 1 to 4 loop pulse(9, 7); end loop;
+		settle;
+		if cnt_leg /= c0_leg or cnt_str /= c0_str then
+			errors := errors + 1; say("FAIL detail: widened 9/7 normal clocks triggered ASSM");
+		end if;
+		snap;
+		pulse(7, 9);
 		pulse(11, 5);
 		settle;
-		if tgl_legacy = prev_leg or tgl_strict = prev_str then
-			errors := errors + 1; say("FAIL detail: jittered 5/16 -> 11/16 pair not detected");
+		if cnt_leg /= c0_leg + 1 or cnt_str /= c0_str + 1 then
+			errors := errors + 1; say("FAIL detail: widened 7/9 -> 11/5 pair not detected once");
 		end if;
 
-		-- 6. Self-generated ASSM looped back into strict detector
+		-- 7. Inverted LVDS polarity: 10/16 -> 6/16 and narrowed 9/16 -> 5/16: both must toggle EXACTLY ONCE
+		idle_clocks(2); snap;
+		pulse(10, 6);
+		pulse(6, 10);
+		pulse(8, 8);
+		settle;
+		if cnt_leg /= c0_leg + 1 or cnt_str /= c0_str + 1 then
+			errors := errors + 1; say("FAIL detail: inverted 10/16 -> 6/16 pair leg=" & integer'image(cnt_leg - c0_leg) & " str=" & integer'image(cnt_str - c0_str));
+		end if;
+		idle_clocks(2); snap;
+		pulse(9, 7);
+		pulse(5, 11);
+		pulse(8, 8);
+		settle;
+		if cnt_leg /= c0_leg + 1 or cnt_str /= c0_str + 1 then
+			errors := errors + 1; say("FAIL detail: inverted narrowed 9/16 -> 5/16 pair leg=" & integer'image(cnt_leg - c0_leg) & " str=" & integer'image(cnt_str - c0_str));
+		end if;
+
+		-- 8. Wide 4/16 -> 12/16 normal and inverted 12/16 -> 4/16 pairs: both toggle once
+		idle_clocks(2); snap;
+		pulse(4, 12);
+		pulse(12, 4);
+		pulse(8, 8);
+		settle;
+		if cnt_leg /= c0_leg + 1 or cnt_str /= c0_str + 1 then
+			errors := errors + 1; say("FAIL detail: wide 4/16 -> 12/16 pair not detected once");
+		end if;
+		idle_clocks(2); snap;
+		pulse(12, 4);
+		pulse(4, 12);
+		pulse(8, 8);
+		settle;
+		if cnt_leg /= c0_leg + 1 or cnt_str /= c0_str + 1 then
+			errors := errors + 1; say("FAIL detail: inverted wide 12/16 -> 4/16 pair not detected once");
+		end if;
+
+		-- 9. Stray short glitch (4/16 -> 8/16): neither mode triggers
+		idle_clocks(2); snap;
+		pulse(4, 12);
+		pulse(8, 8);
+		settle;
+		if cnt_leg /= c0_leg or cnt_str /= c0_str then
+			errors := errors + 1; say("FAIL detail: stray 4/16 -> 8/16 glitch triggered ASSM");
+		end if;
+
+		-- 10. Self-generated ASSM looped back into strict detector
 		prev_loop := tgl_loop;
 		for i in 1 to 10000 loop
 			wait until falling_edge(clk);
@@ -139,7 +228,7 @@ begin
 		end if;
 
 		if errors = 0 then
-			say("PASS tb_assm_pair: legacy and strict ASSM pair modes behave as specified and detect generated 6/16->10/16 pairs");
+			say("PASS tb_assm_pair: legacy and strict ASSM pair modes detect narrowed, widened, and inverted polarity pairs cleanly without double toggles");
 		else
 			say("FAIL tb_assm_pair: " & integer'image(errors) & " errors");
 		end if;

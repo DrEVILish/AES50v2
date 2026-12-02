@@ -33,9 +33,14 @@ use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
 
 entity aes50_link_ctrl is
+	generic (
+		G_MDIX_SEED				: std_logic_vector(10 downto 0) := "10110101011"
+	);
 	port (
 		clk_i					: in  std_logic;		-- 50 MHz
 		rst_i					: in  std_logic;
+
+		is_master_i				: in  std_logic := '0';	-- '1' AES50 master (slow MDI-X dwell), '0' AES50 slave
 
 		aes_clk_a_rx_i			: in  std_logic;		-- asynchronous
 		aes_clk_b_rx_i			: in  std_logic;
@@ -64,7 +69,7 @@ architecture rtl of aes50_link_ctrl is
 	signal clk_b_samples	: std_logic_vector(2 downto 0);
 	signal rx_dv_samples	: std_logic_vector(2 downto 0);
 
-	-- watchdogs: reloaded on every rising edge, '0' = signal missing
+	-- watchdogs: reloaded on every transition, '0' = signal missing
 	signal clk_a_watchdog	: natural range 0 to 50;
 	signal clk_b_watchdog	: natural range 0 to 50;
 	signal rx_dv_watchdog	: natural range 0 to 20000;
@@ -74,9 +79,10 @@ architecture rtl of aes50_link_ctrl is
 	signal clock_ok			: std_logic;
 
 	-- MDI / MDI-X selection
-	signal lfsr				: std_logic_vector(10 downto 0);	-- pseudo random decision every 1 ms
+	signal lfsr				: std_logic_vector(10 downto 0);	-- pseudo random dwell / interval
 	signal mdix				: std_logic;
-	signal mdix_timer_cnt	: natural range 0 to 100000;
+	signal mdix_timer_cnt	: natural range 0 to 150000;
+	signal mdix_dwell_cnt	: unsigned(3 downto 0);
 
 begin
 
@@ -102,8 +108,17 @@ begin
 				clock_health_good_o	<= '0';
 				rx_ok_o				<= '0';
 				mdix				<= '0';
-				lfsr				<= "10110101011";
+				if G_MDIX_SEED = "00000000000" then
+					lfsr			<= "10110101011";
+				else
+					lfsr			<= G_MDIX_SEED;
+				end if;
 				mdix_timer_cnt		<= mdix_timer_1ms_i;
+				if is_master_i = '1' then
+					mdix_dwell_cnt	<= to_unsigned(7, 4);
+				else
+					mdix_dwell_cnt	<= (others => '0');
+				end if;
 				clk_ok_cnt			<= 0;
 			else
 				ref625_phase	<= ref625_phase + 1;
@@ -113,12 +128,12 @@ begin
 				clk_b_samples	<= clk_b_samples(1 downto 0) & aes_clk_b_rx_i;
 				rx_dv_samples	<= rx_dv_samples(1 downto 0) & rx_dv_i;
 
-				if clk_a_samples(2 downto 1) = "01" then
+				if clk_a_samples(2) /= clk_a_samples(1) then
 					clk_a_watchdog <= wd_aes_clk_timeout_i;
 				elsif clk_a_watchdog > 0 then
 					clk_a_watchdog <= clk_a_watchdog - 1;
 				end if;
-				if clk_b_samples(2 downto 1) = "01" then
+				if clk_b_samples(2) /= clk_b_samples(1) then
 					clk_b_watchdog <= wd_aes_clk_timeout_i;
 				elsif clk_b_watchdog > 0 then
 					clk_b_watchdog <= clk_b_watchdog - 1;
@@ -154,17 +169,34 @@ begin
 				end if;
 				if rx_dv_watchdog > 0 then rx_ok_o <= '1'; else rx_ok_o <= '0'; end if;
 
-				-- MDI/MDI-X: pseudo random toggling every 1 ms until both sync pairs are active
+				-- MDI/MDI-X: hold current orientation once both sync pairs are active
 				-- (do not wait for PLL lock: flipping mdix while the PLL is locking interrupts clk_to_pll_o)
-				if mdix_timer_cnt > 0 then
+				if sync_pairs_ok = '1' then
+					mdix_timer_cnt <= mdix_timer_1ms_i;
+					if is_master_i = '1' then
+						mdix_dwell_cnt <= to_unsigned(7, 4);
+					else
+						mdix_dwell_cnt <= (others => '0');
+					end if;
+				elsif mdix_timer_cnt > 0 then
 					mdix_timer_cnt <= mdix_timer_cnt - 1;
 				else
-					lfsr		<= lfsr(9 downto 0) & (lfsr(8) xor lfsr(10));
-					mdix_timer_cnt	<= mdix_timer_1ms_i;
-					if mdix = '0' and lfsr(10) = '1' and sync_pairs_ok = '0' then
-						mdix <= '1';
-					elsif mdix = '1' and lfsr(10) = '0' and sync_pairs_ok = '0' then
-						mdix <= '0';
+					lfsr <= lfsr(9 downto 0) & (lfsr(8) xor lfsr(10));
+					if is_master_i = '1' then
+						mdix_timer_cnt <= mdix_timer_1ms_i;
+						if mdix_dwell_cnt > 0 then
+							mdix_dwell_cnt <= mdix_dwell_cnt - 1;
+						else
+							mdix <= not mdix;
+							mdix_dwell_cnt <= to_unsigned(7, 4) + resize(unsigned(lfsr(2 downto 0)), 4);
+						end if;
+					else
+						mdix <= not mdix;
+						if lfsr(10) = '1' then
+							mdix_timer_cnt <= mdix_timer_1ms_i + mdix_timer_1ms_i / 2;
+						else
+							mdix_timer_cnt <= mdix_timer_1ms_i;
+						end if;
 					end if;
 				end if;
 			end if;

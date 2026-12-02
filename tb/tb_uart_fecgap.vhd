@@ -1,7 +1,6 @@
 -- tb_uart_fecgap.vhd: aes50_core with G_FEC_ENABLE at 48k receives a UART stream over aux; before every 5th frame
--- the gap is only 100 clocks, so that frame arrives during the previous frame's FEC row drain and is skipped. The
--- skip is reported (frame_err) with the previous frame's completion, so the replay after the gap resyncs: the UART
--- output is runs of the sent bytes (counting modulo 251), at most one jump per skipped frame, never misaligned bytes.
+-- the gap is only 100 clocks, while ping-pong row buffering keeps draining the previous frame's row 10: every
+-- frame must still be received losslessly with 0 jumps and all bytes delivered in order.
 -- License: GPL-3.0-or-later
 library ieee;
 use ieee.std_logic_1164.all;
@@ -126,11 +125,11 @@ begin
 		end loop;
 		sent_all <= true;
 		wait for 4 ms;
-		assert jumps <= vanished and received > N_BYTES / 2
-			report integer'image(jumps) & " jumps for " & integer'image(vanished) & " vanished frames, " &
+		assert jumps = 0 and received = N_BYTES
+			report integer'image(jumps) & " jumps for " & integer'image(vanished) & " short-gap frames, " &
 				integer'image(received) & " of " & integer'image(N_BYTES) & " bytes" severity failure;
-		write(output, "PASS tb_uart_fecgap: " & integer'image(vanished) & " frames skipped in the FEC drain (short gap); the UART output lost " &
-			integer'image(N_BYTES - received) & " bytes in " & integer'image(jumps) & " gaps and had no misaligned byte" & LF);
+		write(output, "PASS tb_uart_fecgap: " & integer'image(vanished) & " short-gap (100-clock IFG) frames received without skipping during FEC drain (" &
+			integer'image(received) & "/" & integer'image(N_BYTES) & " bytes, 0 jumps)" & LF);
 		std.env.stop;
 		wait;
 	end process;

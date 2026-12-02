@@ -68,7 +68,8 @@ entity aes50_tdm_serdes is
 		G_AW			: natural := 10;		-- sample RAM address width (TX and RX)
 		G_FSYNC_DELAY	: natural := 0;			-- TDM: BCLKs from WCLK edge to MSB of slot 0
 		G_TX_LEAD_ADJ	: integer := 0;			-- frames, shifts the block alignment against the ASSM
-		G_ASSM_FRAMES	: natural := 2048		-- frames between two ASSM (only reduced for simulation)
+		G_ASSM_FRAMES	: natural := 2048;		-- frames between two ASSM (only reduced for simulation)
+		G_TDM_AUX		: boolean := true		-- false: omit TDM line-6 aux shift/index logic
 	);
 	port (
 		bclk_i				: in  std_logic;
@@ -246,9 +247,12 @@ begin
 
 			-- ---------------------------------------------------- input
 			if slot_bit <= 23 then
-				for i in 0 to 6 loop
+				for i in 0 to 5 loop
 					tdm_in_shift(i) <= tdm_in_shift(i)(22 downto 0) & tdm_i(i);
 				end loop;
+				if G_TDM_AUX then
+					tdm_in_shift(6) <= tdm_in_shift(6)(22 downto 0) & tdm_i(6);
+				end if;
 			end if;
 
 			-- ---------------------------------------------------- frame / block bookkeeping
@@ -333,7 +337,7 @@ begin
 			end if;
 
 			-- aux words received over TDM (line 6), stored by their word index
-			if slot_bit = 30 and i2s_i = '0' and framed = '1' then
+			if G_TDM_AUX and slot_bit = 30 and i2s_i = '0' and framed = '1' then
 				aux_idx := unsigned(tdm_in_shift(6)(6 downto 0));
 				if tdm_in_shift(6)(7) = '1' and aux_idx < aux_words(fs48_i) then
 					tx_aux_we_o		<= '1';
@@ -441,7 +445,7 @@ begin
 					rx_ram_addr_o <= rd_frame_addr + to_unsigned(line * 8, G_AW) + resize(next_slot, G_AW);
 				end if;
 			end if;
-			if slot_bit = 28 then
+			if G_TDM_AUX and slot_bit = 28 then
 				-- aux word index: 8 words per frame (one per slot), 44 / 88 per block
 				aux_idx			:= resize(rd_frame_idx * 8, 7) + resize(next_slot, 7);
 				rx_aux_addr_o	<= rd_page & aux_idx;
@@ -457,10 +461,16 @@ begin
 			-- bit for position next_pos, driven on the following falling edge;
 			-- the shift registers are reloaded while the 8 pad bits are sent
 			if slot_bit <= 22 or slot_bit = 31 then
-				for i in 0 to 6 loop
+				for i in 0 to 5 loop
 					tdm_out_bit(i)		<= tdm_out_shift(i)(23);
 					tdm_out_shift(i)	<= tdm_out_shift(i)(22 downto 0) & '0';
 				end loop;
+				if G_TDM_AUX then
+					tdm_out_bit(6)		<= tdm_out_shift(6)(23);
+					tdm_out_shift(6)	<= tdm_out_shift(6)(22 downto 0) & '0';
+				else
+					tdm_out_bit(6)		<= '0';
+				end if;
 			else
 				tdm_out_bit <= (others => '0');
 			end if;
@@ -472,7 +482,7 @@ begin
 					tdm_out_shift(line) <= (others => '0');
 				end if;
 			end if;
-			if slot_bit = 30 then
+			if G_TDM_AUX and slot_bit = 30 then
 				if out_aux_valid = '1' then
 					tdm_out_shift(6) <= rx_aux_data_i & '1' & std_logic_vector(out_aux_idx);
 				else
@@ -498,11 +508,19 @@ begin
 				tx_blk_toggle		<= '0';
 				tx_aux_page			<= (others => '0');
 				tx_aux_toggle		<= '0';
+				tx_aux_addr_o		<= (others => '0');
+				tx_aux_data_o		<= (others => '0');
+				rx_aux_addr_o		<= (others => '0');
 				rx_q_cnt			<= (others => '0');
 				rx_start_hold		<= '0';
 				play_active_cur		<= '0';
 				play_active_next	<= '0';
+				play_frame_cur		<= (others => '0');
+				play_frame_next		<= (others => '0');
+				play_page_cur		<= '0';
+				play_page_next		<= '0';
 				out_active			<= '0';
+				out_aux_idx			<= (others => '0');
 				out_aux_valid		<= '0';
 				tdm_out_shift		<= (others => (others => '0'));
 				tdm_out_bit			<= (others => '0');

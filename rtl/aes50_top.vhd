@@ -39,7 +39,9 @@ entity aes50_top is
 		G_TX_LEAD_ADJ		: integer := 0;			-- TX block alignment against the ASSM (frames)
 		G_SIM_ASSM_SAMPLES	: natural := 2048;		-- simulation only: shorter ASSM period
 		G_FEC_ENABLE		: boolean := false;		-- true: AES50-2011 row-level SECDED FEC on RX
-		G_STRICT_ASSM_PAIR	: boolean := false		-- true: require short (6/16) -> long (10/16) ASSM pulse pair
+		G_STRICT_ASSM_PAIR	: boolean := false;		-- true: require short/long ASSM pulse pair
+		G_STRICT_HEADER		: boolean := false;		-- true: require exact v3.1 / 0x01|0x11 / 0x00 / 0x00 header octets
+		G_MDIX_SEED			: std_logic_vector(10 downto 0) := "10110101011"
 	);
 	port (
 		--clk and reset
@@ -136,7 +138,9 @@ begin
 			G_TX_LEAD_ADJ => G_TX_LEAD_ADJ,
 			G_SIM_ASSM_SAMPLES => G_SIM_ASSM_SAMPLES,
 			G_FEC_ENABLE => G_FEC_ENABLE,
-			G_STRICT_ASSM_PAIR => G_STRICT_ASSM_PAIR)
+			G_STRICT_ASSM_PAIR => G_STRICT_ASSM_PAIR,
+			G_STRICT_HEADER => G_STRICT_HEADER,
+			G_MDIX_SEED => G_MDIX_SEED)
 		port map (
 			clk50_i => clk50_i,
 			rst_i => rst_i,
