@@ -1,4 +1,4 @@
--- tb_aux_depth.vhd (OpenProSeries): aes50_par_core with 48-word aux pages (G_AUX_WORDS_PER_PAGE = 48, 96-word RAMs).
+-- tb_aux_depth.vhd: aes50_par_core with 48-word aux pages (G_AUX_WORDS_PER_PAGE = 48, 96-word RAMs).
 -- Core A (AES50 master) and core B (slave) over the tb_par_loop cable, at 48 kHz, then 96 kHz (both restarted).
 -- Each side fills every requested page to its maximum, 44 words of a 15-bit counter (bit 15 = 0; a page starts at a
 -- multiple of 44), then writes 2 more words with bit 15 = 1 (an overlong fill, which the core must drop). The other

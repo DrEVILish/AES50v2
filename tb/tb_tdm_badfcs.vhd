@@ -1,4 +1,4 @@
--- tb_tdm_badfcs.vhd (OpenProSeries): aes50_core's TDM path must never play a damaged block.
+-- tb_tdm_badfcs.vhd: aes50_core's TDM path must never play a damaged block.
 -- A stand-alone aes50_tx_framer sends one block (one 48k frame, 6 samples x 48 channels) every 125 us into
 -- aes50_core (AES50 master / TDM master, 48k only as on an X32: G_SUPPORT_44K1 = false). Every sample carries its
 -- block number, sample index and channel. A TDM8 receiver model decodes the core's TDM output (BCLK / WCLK from the

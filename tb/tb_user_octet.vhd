@@ -1,4 +1,4 @@
--- tb_user_octet.vhd (OpenProSeries): the AES50 header user octet (frame octet 15) through aes50_par_core, both ways.
+-- tb_user_octet.vhd: the AES50 header user octet (frame octet 15) through aes50_par_core, both ways.
 -- Core A (AES50 master) and core B (slave) over the tb_par_loop cable. A decoder on each wire reads octet 15 of
 -- every frame straight from RMII. At 48 kHz, then again at 96 kHz (both cores restarted):
 --  1. reset: user_octet_rx_o is 0x00 at once, and with user_octet_tx_i = 0x00 every frame on the wire carries 0x00;

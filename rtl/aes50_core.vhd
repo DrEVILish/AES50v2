@@ -111,7 +111,7 @@ entity aes50_core is
 
 		--aes health signal
 		aes_ok_o							: out std_logic;
-		-- OpenProSeries: one clk50 pulse per received block that was dropped (a frame of it had a bad FCS or was cut
+		-- one clk50 pulse per received block that was dropped (a frame of it had a bad FCS or was cut
 		-- short); its audio is not played, the TDM / I2S output carries zeros for that block instead
 		rx_blk_drop_o						: out std_logic;
 
@@ -519,7 +519,7 @@ begin
 			frame_ok_o => open, frame_err_o => open, sync_o => open);
 
 	-- report received blocks to the TDM interface (toggle, data held until the next block).
-	-- OpenProSeries: only good blocks; the samples of a block are written before its FCS is known, so a block with a
+	-- only good blocks; the samples of a block are written before its FCS is known, so a block with a
 	-- bad or truncated frame is dropped here and the TDM side plays zeros for it (as when no block is pending)
 	process (clk50_i)
 	begin

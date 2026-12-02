@@ -1,4 +1,4 @@
--- tb_frame96.vhd (OpenProSeries): the 96 kHz frame format. aes50_tx_framer -> aes50_rx_deframer over RMII, three
+-- tb_frame96.vhd: the 96 kHz frame format. aes50_tx_framer -> aes50_rx_deframer over RMII, three
 -- runs: 96k -> 96k (octet 18 = 0x56, octet 21 = the CRC-8 0xFB / 0x4B with / without ASSM, 6 x 48 words bit-exact),
 -- 48k -> 48k (unchanged: 0x46, 0xAA / 0x1A, bit-exact), 96k -> a 48k receiver (rejected: no block reported).
 -- License: GPL-3.0-or-later

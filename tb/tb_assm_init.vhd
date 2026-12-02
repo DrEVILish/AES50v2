@@ -1,4 +1,4 @@
--- tb_assm_init.vhd (OpenProSeries): aes50_clk_audio's first ASSM position. As AES50 leader (sys_mode "01") with
+-- tb_assm_init.vhd: aes50_clk_audio's first ASSM position. As AES50 leader (sys_mode "01") with
 -- G_ASSM_INIT = (2048 - 144)*64 the first self-generated ASSM comes 144 samples (144*1024 clocks) after reset, the
 -- second one 2048 samples after the first (the period is unchanged); the default (2) is checked by the same
 -- formula on the first ASSM.

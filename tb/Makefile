@@ -1,4 +1,4 @@
-# OpenProSeries: GHDL benches for the v2 core. Each bench is tb_<name>.vhd plus tb_<name>.files (the rtl/ files it
+# GHDL benches for the v2 core. Each bench is tb_<name>.vhd plus tb_<name>.files (the rtl/ files it
 # needs, in compile order). `make check` runs them all and prints one PASS / FAIL line per bench; it fails on any
 # FAIL or on a bench that printed no PASS. Build output in $(B) (default build/, next to this file).
 # tb_neg_<name> is a negative bench: it must stop on an assertion, and passes when the run fails with the text on

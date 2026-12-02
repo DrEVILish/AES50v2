@@ -1,4 +1,4 @@
--- tb_fmt_detect.vhd (OpenProSeries): the deframer's format report. A deframer set to 48k is fed by a framer at 96k,
+-- tb_fmt_detect.vhd: the deframer's format report. A deframer set to 48k is fed by a framer at 96k,
 -- then at 48k, with and without ASSM: each header reports fmt_valid_o with octet 18 (0x56 / 0x46) whatever rate the
 -- deframer accepts. One frame with a flipped bit in octet 21 (the format CRC-8) and one with a flipped bit in
 -- octet 18 must report fmt_bad_o instead.

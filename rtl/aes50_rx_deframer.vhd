@@ -57,7 +57,7 @@ entity aes50_rx_deframer is
 		rst_i			: in  std_logic;
 
 		fs48_i			: in  std_logic;		-- '1' 48k, '0' 44.1k (static)
-		fs96_i			: in  std_logic := '0';	-- OpenProSeries: '1' (with fs48_i = '1') 96k: the 48k frame, format 0x56
+		fs96_i			: in  std_logic := '0';	-- '1' (with fs48_i = '1') 96k: the 48k frame, format 0x56
 
 		rmii_crs_dv_i	: in  std_logic;
 		rmii_rxd_i		: in  std_logic_vector(1 downto 0);
@@ -78,18 +78,18 @@ entity aes50_rx_deframer is
 
 		frame_ok_o		: out std_logic;				-- pulse per frame with good FCS
 		frame_err_o		: out std_logic;				-- pulse per frame with bad FCS / truncated
-		-- OpenProSeries: pulse per good frame that ended one 32-bit word early (the frames of the AES50 v1 IP and
+		-- pulse per good frame that ended one 32-bit word early (the frames of the AES50 v1 IP and
 		-- its forks: row 10's global parity block missing, its FCS right after row 10 block 30; 1430 bytes after
 		-- the SFD instead of 1434). Such a frame is accepted (frame_ok_o too): the receiver never uses parity.
 		frame_short_o	: out std_logic;
-		-- OpenProSeries: format detection. At the end of every header with the AES50 EtherType and protocol
+		-- format detection. At the end of every header with the AES50 EtherType and protocol
 		-- id: fmt_valid_o pulses when octet 18 is a known format (0x06 / 0x46 / 0x56) and octet 21 is its
 		-- CRC-8 (for the frame's ASSM flag), whatever fs48_i / fs96_i select; fmt_o holds octet 18 until the
 		-- next header. fmt_bad_o pulses instead for an unknown format or a wrong CRC-8.
 		fmt_valid_o		: out std_logic;
 		fmt_bad_o		: out std_logic;
 		fmt_o			: out std_logic_vector(7 downto 0);
-		-- OpenProSeries: header octet 15 (the user octet) of the last frame with a good FCS; 0x00 after reset.
+		-- header octet 15 (the user octet) of the last frame with a good FCS; 0x00 after reset.
 		-- Frames with a bad FCS, cut short or with a header that does not match never change it.
 		user_o			: out std_logic_vector(7 downto 0);
 		sync_o			: out std_logic
@@ -115,7 +115,7 @@ architecture rtl of aes50_rx_deframer is
 	signal hdr_user				: std_logic_vector(7 downto 0);	-- octet 15, to user_o if the FCS is good
 	signal fcs_crc				: std_logic_vector(31 downto 0);
 	signal fcs_ok				: std_logic;
-	-- OpenProSeries: the CRC after row 10 block 30 and whether row 10 block 31 matched it as an FCS
+	-- the CRC after row 10 block 30 and whether row 10 block 31 matched it as an FCS
 	signal crc30				: std_logic_vector(31 downto 0);
 	signal short_ok				: std_logic;
 
@@ -452,7 +452,7 @@ begin
 					bit0_idx	<= chunk_index(new_chunk_bit, fs48_i);
 					bit1_idx	<= chunk_index(new_chunk_bit + 1, fs48_i);
 
-					-- OpenProSeries: a frame one word short sends its FCS where row 10 block 31 would be
+					-- a frame one word short sends its FCS where row 10 block 31 would be
 					if row_idx = C_ROWS_PER_FRAME - 1 and block_idx = 30 and dibit_idx = 15 then
 						crc30		<= crc32_d2(fcs_crc, rxd_r);
 						short_ok	<= '1';

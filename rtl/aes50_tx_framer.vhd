@@ -62,14 +62,14 @@ entity aes50_tx_framer is
 		rst_i			: in  std_logic;
 
 		fs48_i			: in  std_logic;		-- '1' 48k, '0' 44.1k (static)
-		fs96_i			: in  std_logic := '0';	-- OpenProSeries: '1' (with fs48_i = '1') 96k: the 48k frame, format 0x56
+		fs96_i			: in  std_logic := '0';	-- '1' (with fs48_i = '1') 96k: the 48k frame, format 0x56
 		i2s_i			: in  std_logic;		-- '1': only channels 0/1 are used, the others are sent as 0
 
 		start_i			: in  std_logic;		-- sample block complete
 		base_i			: in  unsigned(G_AW - 1 downto 0);
 		assm_i			: in  std_logic;		-- set ASSM flag in (first) frame header
 		aux_valid_i		: in  std_logic;
-		user_i			: in  std_logic_vector(7 downto 0) := x"00";	-- OpenProSeries: header octet 15 (user octet), taken at start_i
+		user_i			: in  std_logic_vector(7 downto 0) := x"00";	-- header octet 15 (user octet), taken at start_i
 		busy_o			: out std_logic;
 		frame_o			: out std_logic;		-- pulse at the start of each frame
 

@@ -1,4 +1,4 @@
--- tb_top_elab.vhd (OpenProSeries): aes50_top must elaborate and come out of reset in GHDL, with the documented timer
+-- tb_top_elab.vhd: aes50_top must elaborate and come out of reset in GHDL, with the documented timer
 -- and UART values (README: 115200 baud = 434 clocks a bit at 50 MHz, 10 ms timeout). Checks the PHY reset is
 -- released after 1 ms and the core then drives its sync-signal pair (MDI: pair A), as AES50 master.
 -- License: GPL-3.0-or-later

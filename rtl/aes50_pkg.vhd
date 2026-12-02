@@ -69,7 +69,7 @@ package aes50_pkg is
 	-- header octet i (0..21: dest, src, ethertype, protocol id, user octet, format id)
 	function hdr_byte(i : natural; fs48 : std_logic; assm : std_logic; fs96 : std_logic := '0') return std_logic_vector;
 
-	-- OpenProSeries: audio-format octet (18) per rate and the CRC-8 octet (21) a format / ASSM flag pair must carry
+	-- audio-format octet (18) per rate and the CRC-8 octet (21) a format / ASSM flag pair must carry
 	-- (CRC-8 over octets 16..20; 0x56 = 96 kHz, 24-bit, proven against the PRO1 io image)
 	constant FMT_44K1		: std_logic_vector(7 downto 0) := x"06";
 	constant FMT_48K		: std_logic_vector(7 downto 0) := x"46";
@@ -163,7 +163,7 @@ package body aes50_pkg is
 			when 14		=> return x"01";			-- protocol identifier
 			when 16		=> return x"31";			-- protocol version 3.1
 			when 17		=> if assm = '1' then return x"11"; else return x"01"; end if;	-- frame type / ASSM flag
-			when 18		=> return fmt;				-- 24 bit PCM, 48k / 44.1k (OpenProSeries: 96k)
+			when 18		=> return fmt;				-- 24 bit PCM, 48k / 44.1k / 96k
 			when 21		=> return fmt_crc(fmt, assm);	-- CRC-8 over octets 16..20
 			when others	=> return x"00";			-- source MAC, user octet, structure, reserved
 		end case;

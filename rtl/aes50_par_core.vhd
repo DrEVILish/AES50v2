@@ -1,5 +1,5 @@
 -- ===========================================================================
--- Project      : AES50 VHDL IP-CORE (v2), OpenProSeries extension
+-- Project      : AES50 VHDL IP-CORE (v2), parallel audio interface
 -- File         : <aes50_par_core.vhd>
 -- Description  : The v2 core with a parallel on-chip audio interface instead
 --                of TDM / I2S pins, for a design that routes audio inside

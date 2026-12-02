@@ -1,4 +1,4 @@
--- tb_par_loop.vhd (OpenProSeries): aes50_par_core end to end. Core A (AES50 master) and core B (AES50 slave) over a
+-- tb_par_loop.vhd: aes50_par_core end to end. Core A (AES50 master) and core B (AES50 slave) over a
 -- modelled cable (RMII crossed, sync pairs crossed, half-duplex: a pair carries whichever side drives it).
 -- Each side writes a counting pattern into its parallel input at every sample tick (sample = side marker, period
 -- number, channel); the other side's parallel output must show complete periods in order, every word bit-exact,

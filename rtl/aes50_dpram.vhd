@@ -35,7 +35,7 @@ entity aes50_dpram is
 		G_AW			: natural := 9;
 		G_DW			: natural := 24;
 		G_RAM_STYLE		: string := "auto";
-		G_DEPTH			: natural := 0			-- words; 0 = 2 ** G_AW (OpenProSeries: a smaller RAM, addresses < G_DEPTH)
+		G_DEPTH			: natural := 0			-- words; 0 = 2 ** G_AW (smaller RAM, addresses < G_DEPTH)
 	);
 	port (
 		wclk_i			: in  std_logic;

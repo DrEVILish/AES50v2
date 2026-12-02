@@ -1,4 +1,4 @@
--- tb_rx_v1short.vhd (OpenProSeries): the deframer must accept the AES50 v1 IP's frames, which end one 32-bit word
+-- tb_rx_v1short.vhd: the deframer must accept the AES50 v1 IP's frames, which end one 32-bit word
 -- early (row 10's global parity block missing, 1430 bytes after the SFD), as well as full frames.
 -- The framer's real frames are captured and replayed into the deframer as: full; short (row 10 block 31 removed, the
 -- FCS recomputed over the first 1426 bytes); full / short with CRS_DV toggling over the last 4 bytes (the PHY's

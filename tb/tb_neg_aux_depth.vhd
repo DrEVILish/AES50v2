@@ -1,4 +1,4 @@
--- tb_neg_aux_depth.vhd (OpenProSeries): negative bench. aes50_par_core with 40-word aux pages cannot hold a block's
+-- tb_neg_aux_depth.vhd: negative bench. aes50_par_core with 40-word aux pages cannot hold a block's
 -- 44 aux words; the core must refuse it at start-up (static check on G_AUX_WORDS_PER_PAGE), before any fill could
 -- overrun into the other page. The run must stop on that assertion (see the tb_neg_ rule in the Makefile).
 -- EXPECT: aes50_par_core: aux page too small

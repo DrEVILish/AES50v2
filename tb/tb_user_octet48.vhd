@@ -1,4 +1,4 @@
--- tb_user_octet48.vhd (OpenProSeries): tb_user_octet with both cores at G_AUX_WORDS_PER_PAGE = 48 (96-word aux RAMs,
+-- tb_user_octet48.vhd: tb_user_octet with both cores at G_AUX_WORDS_PER_PAGE = 48 (96-word aux RAMs,
 -- the parent's setting), to show the user octet path and the smaller aux pages work together. Otherwise the same:
 -- the AES50 header user octet (frame octet 15) through aes50_par_core, both ways.
 -- Core A (AES50 master) and core B (slave) over the tb_par_loop cable. A decoder on each wire reads octet 15 of

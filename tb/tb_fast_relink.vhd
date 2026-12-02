@@ -2,7 +2,7 @@
 -- Within 2.5 ms of release (5 ms for far-end reset), both directions deliver two consecutive
 -- bit-exact audio periods. Aux continuity remains covered by tb_par_loop. This is a scaled regression,
 -- not a measurement of hardware recovery time.
--- tb_fast_relink.vhd (OpenProSeries): aes50_par_core end to end. Core A (AES50 master) and core B (AES50 slave) over a
+-- tb_fast_relink.vhd: aes50_par_core end to end. Core A (AES50 master) and core B (AES50 slave) over a
 -- modelled cable (RMII crossed, sync pairs crossed, half-duplex: a pair carries whichever side drives it).
 -- Each side writes a counting pattern into its parallel input at every sample tick (sample = side marker, period
 -- number, channel); the other side's parallel output must show complete periods in order, every word bit-exact,
