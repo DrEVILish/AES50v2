@@ -78,6 +78,7 @@ entity aes50_rx_deframer is
 		blk_page_o		: out std_logic;				-- aux page of the block
 		blk_ok_o		: out std_logic;				-- all frames of the block had a good FCS (or FEC-recovered)
 		blk_assm_o		: out std_logic;				-- block started with an ASSM frame
+		blk_gap_o		: out std_logic;				-- at least one frame/block was lost before this block
 
 		frame_ok_o		: out std_logic;				-- pulse per frame with good FCS (or FEC-recovered)
 		-- pulse per lost frame: bad header, bad FCS (not FEC-recovered), or cut short.
@@ -212,6 +213,8 @@ architecture rtl of aes50_rx_deframer is
 	signal drain_blk_complete	: std_logic;
 	signal drain_blk_ok			: std_logic;
 	signal drain_blk_assm		: std_logic;
+	signal rx_gap				: std_logic := '1';		-- frame/block lost since the last good block reached S_FCS
+	signal drain_blk_gap		: std_logic := '1';
 	signal drain_blk_synced		: std_logic;
 	signal drain_blk_base		: unsigned(G_AW - 1 downto 0);
 	signal drain_blk_page		: std_logic;
@@ -682,6 +685,7 @@ begin
 							end if;
 							drain_blk_ok		<= block_ok;
 							drain_blk_assm		<= block_assm;
+							drain_blk_gap		<= rx_gap;
 							drain_blk_synced	<= synced;
 							drain_blk_base		<= block_base;
 							drain_blk_page		<= aux_page;
@@ -689,6 +693,9 @@ begin
 							if (fs48_i = '1' or second_half = '1') and synced = '1' then
 								block_base	<= block_base + to_unsigned(block_words(fs48_i) mod 2 ** G_AW, G_AW);
 								aux_page	<= not aux_page;
+								if block_ok = '1' then
+									rx_gap <= '0';
+								end if;
 							end if;
 						else
 							frame_good := (rxd_r = not fcs_crc(1 downto 0) and fcs_ok = '1') or
@@ -880,6 +887,7 @@ begin
 				else
 					fec_err_now			:= true;
 					frame_fec_uncorr_o	<= '1';
+					rx_gap				<= '1';
 					if drain_blk_complete = '0' and second_half = '1' then
 						block_ok <= '0';
 					end if;
@@ -889,12 +897,18 @@ begin
 					blk_base_o	<= drain_blk_base;
 					blk_page_o	<= drain_blk_page;
 					blk_assm_o	<= drain_blk_assm;
-					if not frame_good then
+					blk_gap_o	<= drain_blk_gap;
+					if not frame_good or drain_blk_ok = '0' then
 						blk_ok_o <= '0';
+						rx_gap	 <= '1';
 					else
 						blk_ok_o <= drain_blk_ok;
 					end if;
 				end if;
+			end if;
+
+			if rx_err_now then
+				rx_gap <= '1';
 			end if;
 
 			-- emit frame_err_o (arbitrating simultaneous frontend + FEC completion errors)
@@ -914,10 +928,13 @@ begin
 				blk_base_o	<= block_base;
 				blk_page_o	<= aux_page;
 				blk_assm_o	<= block_assm;
-				if not frame_good then
+				blk_gap_o	<= rx_gap;
+				if not frame_good or block_ok = '0' then
 					blk_ok_o <= '0';
+					rx_gap	 <= '1';
 				else
 					blk_ok_o <= block_ok;
+					rx_gap	 <= '0';
 				end if;
 				block_base	<= block_base + to_unsigned(block_words(fs48_i) mod 2 ** G_AW, G_AW);
 				aux_page	<= not aux_page;
@@ -959,6 +976,9 @@ begin
 				rx_dv_prev			<= '0';
 				err_pending			<= '0';
 				wr_bank				<= '0';
+				rx_gap				<= '1';
+				drain_blk_gap		<= '1';
+				blk_gap_o			<= '1';
 				state				<= S_IDLE;
 				synced				<= '0';
 				second_half			<= '0';

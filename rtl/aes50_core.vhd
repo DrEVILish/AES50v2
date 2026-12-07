@@ -166,6 +166,8 @@ architecture rtl of aes50_core is
 	constant AUX2_AW		: natural := sel(G_SUPPORT_44K1, 8, 7);		-- 2-page aux RAM address width
 	constant AUX2_DEPTH		: natural := sel(G_SUPPORT_44K1, 256, 96);	-- 48k-only needs 2 * 48 words (vs 2 * 88)
 	constant AUX2_STYLE		: string  := sel_str(G_SUPPORT_44K1, "auto", "distributed");
+	constant AUX4_AW		: natural := sel(G_SUPPORT_44K1, 9, 8);		-- 4-page TDM TX aux RAM address width
+	constant AUX4_DEPTH		: natural := sel(G_SUPPORT_44K1, 512, 192);	-- 48k-only needs 4 * 48 words (vs 4 * 88)
 
 	function aux2_addr(page : std_logic; word : unsigned(6 downto 0)) return unsigned is
 	begin
@@ -175,6 +177,15 @@ architecture rtl of aes50_core is
 			return resize(to_unsigned(48, 7) + word, AUX2_AW);
 		else
 			return resize(word, AUX2_AW);
+		end if;
+	end function;
+
+	function aux4_addr(page : unsigned(1 downto 0); word : unsigned(6 downto 0)) return unsigned is
+	begin
+		if G_SUPPORT_44K1 then
+			return resize(page & word, AUX4_AW);
+		else
+			return resize(mul48(resize(page, 4), 8) + resize(word, 8), AUX4_AW);
 		end if;
 	end function;
 
@@ -230,7 +241,8 @@ architecture rtl of aes50_core is
 	signal framer_busy		: std_logic;
 	signal framer_auxv		: std_logic;
 	signal framer_page		: unsigned(1 downto 0);
-	signal framer_aux_raddr	: unsigned(8 downto 0);					-- page & word (TDM aux RAM)
+	signal tdm_aux_waddr_ram : unsigned(AUX4_AW - 1 downto 0);			-- packed page & word (TDM TX aux RAM)
+	signal tdm_aux_raddr_ram : unsigned(AUX4_AW - 1 downto 0);
 	signal uart_aux_raddr_ram : unsigned(AUX2_AW - 1 downto 0);			-- packed page & word (UART aux RAM)
 	signal framer_aux_addr	: unsigned(6 downto 0);
 	signal framer_aux_data	: std_logic_vector(15 downto 0);
@@ -277,7 +289,7 @@ architecture rtl of aes50_core is
 	signal rx_blk_page		: std_logic;
 	signal rx_blk_assm		: std_logic;
 	signal rx_blk_ok		: std_logic;
-	signal rx_frame_err		: std_logic;
+	signal rx_blk_gap		: std_logic;
 	signal rx_blk_tgl		: std_logic := '0';
 	signal rx_base_hold		: unsigned(AW - 1 downto 0);
 	signal rx_page_hold		: std_logic;
@@ -439,9 +451,9 @@ begin
 
 	gen_tdm_aux : if G_TDM_AUX generate
 		u_tx_aux_ram : entity work.aes50_dpram
-			generic map (G_AW => 9, G_DW => 16)
-			port map (wclk_i => bclk_readback_i, we_i => tdm_aux_we, waddr_i => tdm_aux_waddr, wdata_i => tdm_aux_wdata,
-					  rclk_i => clk50_i, raddr_i => framer_aux_raddr, rdata_o => tdm_aux_rdata);
+			generic map (G_AW => AUX4_AW, G_DW => 16, G_DEPTH => AUX4_DEPTH)
+			port map (wclk_i => bclk_readback_i, we_i => tdm_aux_we, waddr_i => tdm_aux_waddr_ram, wdata_i => tdm_aux_wdata,
+					  rclk_i => clk50_i, raddr_i => tdm_aux_raddr_ram, rdata_o => tdm_aux_rdata);
 		u_rx_aux_ram : entity work.aes50_dpram
 			generic map (G_AW => AUX2_AW, G_DW => 16, G_DEPTH => AUX2_DEPTH)
 			port map (wclk_i => clk50_i, we_i => rxa_we, waddr_i => rxa_waddr_ram, wdata_i => rxa_wdata,
@@ -510,7 +522,8 @@ begin
 		end if;
 	end process;
 
-	framer_aux_raddr	<= framer_page & framer_aux_addr;
+	tdm_aux_waddr_ram	<= aux4_addr(tdm_aux_waddr(8 downto 7), tdm_aux_waddr(6 downto 0));
+	tdm_aux_raddr_ram	<= aux4_addr(framer_page, framer_aux_addr);
 	uart_aux_raddr_ram	<= aux2_addr(framer_page(0), framer_aux_addr);
 	uart_aux_waddr_ram	<= aux2_addr(uart_aux_waddr(7), uart_aux_waddr(6 downto 0));
 	rxa_waddr_ram		<= aux2_addr(rxa_waddr(7), rxa_waddr(6 downto 0));
@@ -559,8 +572,8 @@ begin
 			ram_we_o => rxr_we, ram_addr_o => rxr_waddr, ram_data_o => rxr_wdata,
 			aux_we_o => rxa_we, aux_addr_o => rxa_waddr, aux_data_o => rxa_wdata,
 			blk_done_o => rx_blk_done, blk_base_o => rx_blk_base, blk_page_o => rx_blk_page,
-			blk_ok_o => rx_blk_ok, blk_assm_o => rx_blk_assm,
-			frame_ok_o => open, frame_err_o => rx_frame_err,
+			blk_ok_o => rx_blk_ok, blk_assm_o => rx_blk_assm, blk_gap_o => rx_blk_gap,
+			frame_ok_o => open, frame_err_o => open,
 			frame_fec_corr_o => rx_fec_corr_o, frame_fec_uncorr_o => rx_fec_uncorr_o,
 			sync_o => open);
 
@@ -591,7 +604,6 @@ begin
 		signal phase : natural range 0 to 19 := 0;
 		signal dec_we : std_logic;
 		signal dec_resync : std_logic;
-		signal lost : std_logic := '0';			-- a frame or block was dropped since the last replay
 		signal resync : std_logic := '0';		-- this replay follows a gap in the aux stream
 	begin
 		-- Keep unvalidated words private; replay only a good block, at the decoder's word rate.
@@ -619,18 +631,14 @@ begin
 				-- shortcut: a frame that vanishes without an error pulse (no carrier, bad preamble) is covered by the
 				-- RX watchdog (rx_rst marks the stream lost) only while wd_aes_rx_dv_timeout_i is below two frame
 				-- starts (~11600 clocks at 48k / 44.1k); add a block-gap timer here if it is ever set higher
-				if rx_frame_err = '1' or (rx_blk_done = '1' and rx_blk_ok = '0') then
-					lost <= '1';
-				end if;
 				if rx_blk_done = '1' and rx_blk_ok = '1' then
 					page <= rx_blk_page;
 					word_idx <= (others => '0');
 					phase <= 0;
 					active <= '1';
-					resync <= lost;
-					lost <= rx_frame_err;			-- an error in this same clock belongs to the next replay
+					resync <= rx_blk_gap;
 				end if;
-				if rx_rst = '1' then active <= '0'; page <= '0'; word_idx <= (others => '0'); lost <= '1'; resync <= '0'; end if;	-- decoder keeps its validated bytes
+				if rx_rst = '1' then active <= '0'; page <= '0'; word_idx <= (others => '0'); resync <= '0'; end if;	-- decoder keeps its validated bytes
 			end if;
 		end process;
 		-- aux words 0 and 44 start an Ethernet frame (scrambler reset)

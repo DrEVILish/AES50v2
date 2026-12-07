@@ -88,7 +88,9 @@ The defaults give the same feature set of v1.
 | **G_TX_LEAD_ADJ** | `0` | fine adjustment of the TX block alignment against the ASSM, in frames (keep at 0) |
 | **G_SIM_ASSM_SAMPLES** | `2048` | simulation only: shorter ASSM period |
 | **G_FEC_ENABLE** | `false` | `true`: AES50-2011 row-level SECDED FEC on RX (corrects 1-bit / 32-bit burst errors per row) |
-| **G_STRICT_ASSM_PAIR** | `false` | `true`: require the AES50-2011 short (6/16) → long (10/16) ASSM pulse pair on RX |
+| **G_STRICT_ASSM_PAIR** | `false` | `true`: require an adjacent AES50-2011 short/long ASSM pulse pair (`6/16 → 10/16` or inverted `10/16 → 6/16`) on RX |
+| **G_STRICT_HEADER** | `false` | `false`: accept valid-CRC-8 audio headers with alternate version/flags/reserved octets; `true`: require exact v3.1 / `0x01`/`0x11` / `0x00` / `0x00` header octets |
+| **G_MDIX_SEED** | `"10110101011"` | Non-zero 11-bit LFSR seed for pseudo-random MDI/MDI-X dwell and toggle intervals |
 
 ### Top-Module Ports Description
 | Signal                     | Direction | Type                          | Description                             |
@@ -127,7 +129,7 @@ The defaults give the same feature set of v1.
 | **i2s_i**                  | in       | `std_logic`                    | I2S Input  (only needed in 2x2 mode)                            |
 | **i2s_o**                  | out      | `std_logic`                    | I2S Output (only needed in 2x2 mode)                             |
 | **aes_ok_o**               | out      | `std_logic`                    | AES50 Link Status  (high when connection established)         |
-| **rx_blk_drop_o**          | out      | `std_logic`                    | One `clk50_i` pulse per dropped RX block (bad FCS, not FEC-recovered). A frame lost before its FCS (bad header, cut short, skipped during the FEC drain) completes no block and gives no pulse; its block also plays zeros. `aes50_par_core` counts every lost frame on `rx_frame_err_o` |
+| **rx_blk_drop_o**          | out      | `std_logic`                    | One `clk50_i` pulse per dropped RX block (bad FCS, not FEC-recovered). A frame lost before its FCS (bad header or cut short) completes no block and gives no pulse; its block also plays zeros. `aes50_par_core` counts every lost frame on `rx_frame_err_o` |
 | **rx_fec_corr_o**          | out      | `std_logic`                    | One `clk50_i` pulse per bad-FCS frame recovered by SECDED FEC (`G_FEC_ENABLE`) |
 | **rx_fec_uncorr_o**        | out      | `std_logic`                    | One `clk50_i` pulse per bad-FCS frame with an uncorrectable row error (`G_FEC_ENABLE`) |
 | **dbg_o**                  | out      | `std_logic_vector(7 downto 0)` | Debug signals, see [Debug Outputs](#debug-outputs) |

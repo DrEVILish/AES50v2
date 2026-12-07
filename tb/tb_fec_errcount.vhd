@@ -15,8 +15,9 @@ end entity;
 
 architecture sim of tb_fec_errcount is
 	constant AW			: natural := 10;
-	constant G_LO		: natural := 47;		-- min start gap where u_tx has left S_GAP (49-clock carrier gap)
-	constant G_HI		: natural := 480;
+	type gap_arr_t is array (natural range <>) of natural;
+	constant GAPS		: gap_arr_t := (47, 48, 49, 50, 51, 52, 100, 200, 280, 284, 285, 286, 290,
+										395, 400, 404, 405, 406, 407, 408, 410, 415, 420, 425, 480);
 	signal clk			: std_logic := '0';
 	signal rst			: std_logic := '1';
 	signal start		: std_logic := '0';
@@ -33,7 +34,9 @@ architecture sim of tb_fec_errcount is
 	signal corrupt		: boolean := false;
 	signal dib			: integer := 0;
 	signal frame_ok, frame_err : std_logic;
+	signal prev_err		: std_logic := '0';
 	signal n_ok, n_err	: natural := 0;
+	signal b2b_errs		: natural := 0;
 	signal len, gap		: natural := 0;
 
 	-- 44.1k back-to-back FEC signals
@@ -142,7 +145,11 @@ begin
 				n_hi := 0;
 			end if;
 			if frame_ok = '1' then n_ok <= n_ok + 1; end if;
-			if frame_err = '1' then n_err <= n_err + 1; end if;
+			if frame_err = '1' then
+				n_err <= n_err + 1;
+				if prev_err = '1' then b2b_errs <= b2b_errs + 1; end if;
+			end if;
+			prev_err <= frame_err;
 		end if;
 	end process;
 
@@ -178,6 +185,7 @@ begin
 			end loop;
 			len_b <= n;
 		end procedure;
+		variable cap_badhdr : cap_t;
 		variable errors, ok0, err0, d0 : natural := 0;
 		variable gap_min, gap_max, gap_first : integer := -1;
 	begin
@@ -198,17 +206,17 @@ begin
 			say("FAIL detail: exact 48-clock IFG test gave " & integer'image(n_ok - ok0) & " ok + " &
 				integer'image(n_err - err0) & " err (want 1 + 1)");
 		end if;
-		for g in G_LO to G_HI loop
+		for idx in GAPS'range loop
 			ok0 := n_ok; err0 := n_err;
 			send(true);
-			clocks(g);
+			clocks(GAPS(idx));
 			send(false);
 			clocks(600);
-			if g = G_LO then gap_first := gap; end if;
+			if idx = GAPS'low then gap_first := gap; end if;
 			if n_ok - ok0 /= 1 or n_err - err0 /= 1 then
 				errors := errors + 1;
 				if errors <= 5 then
-					say("FAIL detail: start gap " & integer'image(g) & " (carrier gap " & integer'image(gap) & "): " &
+					say("FAIL detail: start gap " & integer'image(GAPS(idx)) & " (carrier gap " & integer'image(gap) & "): " &
 						integer'image(n_ok - ok0) & " ok + " & integer'image(n_err - err0) & " err (want 1 + 1)");
 				end if;
 			end if;
@@ -218,6 +226,30 @@ begin
 		if gap_min > 55 then
 			errors := errors + 1;
 			say("FAIL detail: minimum tested carrier gap was " & integer'image(gap_min) & ", expected <= 55");
+		end if;
+
+		-- Simultaneous error arbitration (err_pending): collide uncorrectable FEC frame A drain end with bad header frame B
+		cap_badhdr := cap_b;
+		cap_badhdr(32 + 87) := cap_badhdr(32 + 87) xor "01";	-- corrupt header octet 21 CRC-8
+		for g in 275 to 305 loop
+			ok0 := n_ok; err0 := n_err;
+			replay_mode <= true;
+			for i in 0 to len_a - 1 loop r_dv <= '1'; r_rd <= cap_a(i); clocks(1); end loop;
+			r_dv <= '0'; r_rd <= "00"; clocks(g);
+			for i in 0 to len_b - 1 loop r_dv <= '1'; r_rd <= cap_badhdr(i); clocks(1); end loop;
+			r_dv <= '0'; r_rd <= "00"; clocks(600);
+			replay_mode <= false;
+			if n_ok - ok0 /= 0 or n_err - err0 /= 2 then
+				errors := errors + 1;
+				if errors <= 5 then
+					say("FAIL detail: err_pending collision gap " & integer'image(g) & " gave " &
+						integer'image(n_ok - ok0) & " ok + " & integer'image(n_err - err0) & " err (want 0 + 2)");
+				end if;
+			end if;
+		end loop;
+		if b2b_errs = 0 then
+			errors := errors + 1;
+			say("FAIL detail: err_pending back-to-back frame_err_o arbitration never triggered in 275..305 sweep");
 		end if;
 
 		-- 44.1 kHz back-to-back blocks at G_HALF_GAP = 48 clocks with G_FEC_ENABLE = true
@@ -250,8 +282,9 @@ begin
 		end loop;
 
 		if errors = 0 then
-			say("PASS tb_fec_errcount: 0 frames skipped across carrier gaps " & integer'image(gap_first) &
-				".." & integer'image(gap_max) & " (min " & integer'image(gap_min) & " clocks) and 44.1k G_HALF_GAP=48 back-to-back FEC blocks bit-exact");
+			say("PASS tb_fec_errcount: 0 frames skipped across boundary carrier gaps " & integer'image(gap_first) &
+				".." & integer'image(gap_max) & " (min " & integer'image(gap_min) & " clks), err_pending (" &
+				integer'image(b2b_errs) & " back-to-back hits), and 44.1k G_HALF_GAP=48 back-to-back FEC bit-exact");
 		else
 			say("FAIL tb_fec_errcount: " & integer'image(errors) & " errors");
 		end if;

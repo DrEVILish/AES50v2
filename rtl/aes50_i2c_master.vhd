@@ -187,16 +187,11 @@ begin
             end if;
           when slv_ack2 =>                   --slave acknowledge bit (write)
             if(en_i = '1') then               --continue transaction
-             -- busy_o <= '0';                   --continue is accepted
               addr_rw <= addr_i & '0';           --collect requested slave address, write command
               data_tx <= data_wr_i;            --collect requested data to write
-              if(addr_rw = addr_i & '0') then    --continue transaction with another write
-			  busy_o <= '1';
-                sda_int <= data_wr_i(bit_cnt); --write first bit of data
-                state <= wr;                 --go to write byte
-              else                           --continue transaction with a read or new slave
-                state <= start;              --go to repeated start
-              end if;
+              busy_o <= '1';
+              sda_int <= data_wr_i(bit_cnt); --write first bit of data
+              state <= wr;                 --go to write byte
             else                             --complete transaction
               state <= stop;                 --go to stop bit
             end if;
@@ -241,8 +236,5 @@ begin
   sda_o <= '0';  
   scl_en_o <= '1' when (scl_ena = '1' and scl_clk = '0') else '0';
   sda_en_o <= '1' when (sda_ena_n = '0') else '0';
-  
-  --scl <= '0' when (scl_ena = '1' and scl_clk = '0') else 'Z';
-  --sda <= '0' when sda_ena_n = '0' else 'Z';
   
 end rtl;
