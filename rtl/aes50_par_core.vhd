@@ -107,6 +107,7 @@ entity aes50_par_core is
 		tx_frame_o				: out std_logic;
 		rx_frame_ok_o			: out std_logic;
 		rx_frame_err_o			: out std_logic;		-- one per lost frame: bad header, bad FCS, or cut short
+		rx_frame_short_o		: out std_logic;		-- one per good v1-style short frame (1430 bytes), with rx_frame_ok_o
 		rx_fec_corr_o			: out std_logic;		-- bad-FCS frame recovered by SECDED FEC (G_FEC_ENABLE)
 		rx_fec_uncorr_o			: out std_logic;		-- bad-FCS frame with uncorrectable row error (G_FEC_ENABLE)
 		rx_block_o				: out std_logic;		-- a block was streamed out
@@ -493,7 +494,7 @@ begin
 			aux_we_o => rxa_we, aux_addr_o => rxa_dfaddr, aux_data_o => rxa_wdata,
 			blk_done_o => blk_done, blk_base_o => blk_base, blk_page_o => blk_page,
 			blk_ok_o => blk_ok, blk_assm_o => blk_assm, blk_gap_o => blk_gap,
-			frame_ok_o => rx_frame_ok_o, frame_err_o => rx_frame_err_o,
+			frame_ok_o => rx_frame_ok_o, frame_err_o => rx_frame_err_o, frame_short_o => rx_frame_short_o,
 			frame_fec_corr_o => rx_fec_corr_o, frame_fec_uncorr_o => rx_fec_uncorr_o,
 			fmt_valid_o => fmt_valid_o, fmt_bad_o => fmt_bad_o, fmt_o => fmt_o,
 			user_o => user_octet_rx_o, sync_o => open);

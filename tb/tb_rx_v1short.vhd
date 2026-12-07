@@ -9,6 +9,8 @@
 -- bit is repaired (bit-exact, frame_fec_corr_o); a short frame with a bad checksum is never repaired (its row 10 has
 -- the checksum where the global parity should be), neither is a full frame cut before its checksum. A runt frame
 -- 60 clocks after a full frame (inside the FEC row-10 drain) must not spoil that full frame's block.
+-- aes50_par_core gets the same frames: once its receiver is out of reset (PHY reset, RX activity), its
+-- rx_frame_short_o must count exactly the short frames the deframer without FEC counts in that time.
 -- License: GPL-3.0-or-later
 library ieee;
 use ieee.std_logic_1164.all;
@@ -58,6 +60,8 @@ architecture sim of tb_rx_v1short is
 	signal ndone, nshort, ncorr : nat2_t := (0, 0);
 	signal got_ok, got_page : std_logic_vector(0 to 1) := "00";
 	signal got_base		: base2_t;
+	signal par_short, par_ok : std_logic;
+	signal n_par, n_ref	: natural := 0;		-- short frames counted while the par_core receiver runs
 
 	procedure say(s : string) is
 		variable l : line;
@@ -120,6 +124,36 @@ begin
 			end if;
 		end process;
 	end generate;
+
+	u_par : entity work.aes50_par_core
+		port map (clk50_i => clk, rst_i => rst, fs96_i => '0', sys_mode_i => "01",
+				  rmii_crs_dv_i => dv, rmii_rxd_i => rd, rmii_tx_en_o => open, rmii_txd_o => open, phy_rst_n_o => open,
+				  aes50_clk_a_rx_i => '0', aes50_clk_a_tx_o => open, aes50_clk_a_tx_en_o => open,
+				  aes50_clk_b_rx_i => '0', aes50_clk_b_tx_o => open, aes50_clk_b_tx_en_o => open,
+				  clk_1024xfs_from_pll_i => '0', pll_lock_n_i => '0', clk_to_pll_o => open,
+				  sample_tick_o => open, par_in_we_i => '0', par_in_ch_i => "000000", par_in_sample_i => x"000000",
+				  par_out_valid_o => open, par_out_ch_o => open, par_out_phase_o => open, par_out_sample_o => open,
+				  aux_tx_req_o => open, aux_tx_we_i => '0', aux_tx_data_i => x"0000",
+				  aux_rx_count_o => open, aux_rx_rd_i => '0', aux_rx_first_o => open, aux_rx_data_o => open,
+				  aes_ok_o => open, rx_ok_o => open, tx_started_o => open, tx_frame_o => open, rx_frame_ok_o => par_ok,
+				  rx_frame_err_o => open, rx_frame_short_o => par_short, rx_block_o => open, rx_block_drop_o => open,
+				  rx_assm_o => open, fmt_valid_o => open, fmt_bad_o => open, fmt_o => open);
+	par_chk : block
+		alias par_rx_rst is <<signal .tb_rx_v1short.u_par.rx_rst : std_logic>>;
+		alias ref_short is <<signal .tb_rx_v1short.gen_rx(0).fshort : std_logic>>;
+	begin
+		process (clk) begin
+			if rising_edge(clk) then
+				if par_rx_rst = '0' then
+					if par_short = '1' then
+						n_par <= n_par + 1;
+						assert par_ok = '1' report "rx_frame_short_o without rx_frame_ok_o" severity error;
+					end if;
+					if ref_short = '1' then n_ref <= n_ref + 1; end if;
+				end if;
+			end if;
+		end process;
+	end block;
 
 	process
 		type bytes_t is array (0 to 1433) of std_logic_vector(7 downto 0);
@@ -257,8 +291,13 @@ begin
 			say("tb_rx_v1short: FEC " & integer'image(r) & ": " & integer'image(nok(r)) & " good frames bit-exact (" &
 				integer'image(want_short(r)) & " short, " & integer'image(want_corr(r)) & " FEC-repaired), " & integer'image(nbad(r)) & " corrupted rejected");
 		end loop;
+		if n_ref = 0 or n_par /= n_ref then
+			errors := errors + 1;
+			say("FAIL detail: aes50_par_core rx_frame_short_o counted " & integer'image(n_par) & " short frames, want " & integer'image(n_ref));
+		end if;
+		say("tb_rx_v1short: aes50_par_core rx_frame_short_o: " & integer'image(n_par) & " of " & integer'image(n_ref) & " short frames while its receiver ran");
 		if errors = 0 then
-			say("PASS tb_rx_v1short: without and with FEC: full and v1-style short frames (1430 bytes) accepted bit-exact, also with CRS_DV toggling at the frame end; corrupted short frames (also two bits in row 10) and a full frame cut before its checksum rejected, never FEC-repaired; a one-bit full frame repaired with FEC; a runt in the FEC drain harmless; short frames counted");
+			say("PASS tb_rx_v1short: without and with FEC: full and v1-style short frames (1430 bytes) accepted bit-exact, also with CRS_DV toggling at the frame end; corrupted short frames (also two bits in row 10) and a full frame cut before its checksum rejected, never FEC-repaired; a one-bit full frame repaired with FEC; a runt in the FEC drain harmless; short frames counted, also on aes50_par_core rx_frame_short_o");
 		else
 			say("FAIL tb_rx_v1short: " & integer'image(errors) & " errors");
 		end if;
