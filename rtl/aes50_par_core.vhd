@@ -30,7 +30,8 @@
 -- is on aux_rx_data_o from the next clock on (aux_rx_first_o with the block's
 -- first word): the timing of a FIFO with a registered read port. The words come straight from the receiver's aux page, so a consumer
 -- (an aux decoder) needs no FIFO of its own; it has the whole block period
--- (125 us) to read them. A new good block restarts the count.
+-- (125 us) to read them. A new good block restarts the count. aux_rx_gap_o, held with the block, says that
+-- frames or blocks before it were lost (or the receiver restarted): an aux decoder resyncs there.
 -- fs96_i and sys_mode_i must be static while rst_i = '0'.
 
 library ieee;
@@ -97,6 +98,7 @@ entity aes50_par_core is
 		aux_rx_rd_i				: in  std_logic;
 		aux_rx_first_o			: out std_logic;
 		aux_rx_data_o			: out std_logic_vector(15 downto 0);
+		aux_rx_gap_o			: out std_logic;		-- the streamed block follows lost frames/blocks (held per block)
 
 		-- status (levels) and events (one-clock pulses), clk50_i
 		aes_ok_o				: out std_logic;		-- both sync pairs healthy (TX enable)
@@ -238,6 +240,8 @@ architecture rtl of aes50_par_core is
 	signal sa_page			: std_logic;
 	signal sa_j				: unsigned(6 downto 0);
 	signal sa_f				: std_logic;
+	signal sa_gap			: std_logic := '1';
+	signal blk_gap			: std_logic;
 
 begin
 
@@ -455,6 +459,7 @@ begin
 	rxa_raddr      <= aux_addr(sa_page, sa_j);
 	aux_rx_data_o  <= rxa_rdata;
 	aux_rx_first_o <= sa_f;
+	aux_rx_gap_o   <= sa_gap;
 
 	u_tx_ram : entity work.aes50_dpram
 		generic map (G_AW => AW, G_DW => 24)
@@ -487,7 +492,7 @@ begin
 			ram_we_o => rxr_we, ram_addr_o => rxr_waddr, ram_data_o => rxr_wdata,
 			aux_we_o => rxa_we, aux_addr_o => rxa_dfaddr, aux_data_o => rxa_wdata,
 			blk_done_o => blk_done, blk_base_o => blk_base, blk_page_o => blk_page,
-			blk_ok_o => blk_ok, blk_assm_o => blk_assm,
+			blk_ok_o => blk_ok, blk_assm_o => blk_assm, blk_gap_o => blk_gap,
 			frame_ok_o => rx_frame_ok_o, frame_err_o => rx_frame_err_o,
 			frame_fec_corr_o => rx_fec_corr_o, frame_fec_uncorr_o => rx_fec_uncorr_o,
 			fmt_valid_o => fmt_valid_o, fmt_bad_o => fmt_bad_o, fmt_o => fmt_o,
@@ -522,6 +527,7 @@ begin
 					sa_left		<= to_unsigned(C_AUX_WORDS_PER_FRAME, 6);
 					sa_j		<= (others => '0');
 					sa_page		<= blk_page;
+					sa_gap		<= blk_gap;
 				else
 					rx_block_drop_o <= '1';
 				end if;
@@ -559,6 +565,7 @@ begin
 			if rx_rst = '1' then
 				st_on <= '0';
 				sa_left <= (others => '0');
+				sa_gap <= '1';
 			end if;
 		end if;
 	end process;

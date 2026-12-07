@@ -209,6 +209,8 @@ architecture rtl of aes50_rx_deframer is
 	signal frame_fec_uncorr		: std_logic;
 	signal drain_fcs_full_ok	: std_logic;
 	signal drain_fcs_short_ok	: std_logic;
+	signal fcs_dv_seen			: std_logic;		-- carrier seen during the full-length FCS word
+	signal drain_fcs_dv_seen	: std_logic;		-- a full-length frame: only then can FEC repair it
 	signal drain_short_bypass	: std_logic;
 	signal drain_blk_complete	: std_logic;
 	signal drain_blk_ok			: std_logic;
@@ -665,9 +667,12 @@ begin
 					end if;
 					fcs_crc  <= "00" & fcs_crc(31 downto 2);
 					step_cnt <= step_cnt + 1;
+					-- CRS_DV may toggle over a full frame's FCS, but a frame that ended before it shows none
+					if step_cnt = 0 then fcs_dv_seen <= rx_dv_r; else fcs_dv_seen <= fcs_dv_seen or rx_dv_r; end if;
 					if step_cnt = 15 then
 						state <= S_SKIP;
 						if G_FEC_ENABLE then
+							drain_fcs_dv_seen <= fcs_dv_seen or rx_dv_r;
 							if rxd_r = not fcs_crc(1 downto 0) and fcs_ok = '1' then
 								drain_fcs_full_ok <= '1';
 							else
@@ -870,8 +875,10 @@ begin
 			-- complete the FEC frame once row 10's final aux writes have drained
 			if G_FEC_ENABLE and drain_finishing = '1' and aux_wr_left = 0 then
 				drain_finishing <= '0';
+				-- a short frame or one cut before its FCS has the FCS (or nothing) in place of row 10's global parity:
+				-- FEC cannot check row 10 there, so only a full-length frame may be repaired
 				fec_recovered := (drain_fcs_full_ok = '0') and (drain_fcs_short_ok = '0') and
-								 (frame_fec_uncorr = '0') and (drain_short_bypass = '0');
+								 (frame_fec_uncorr = '0') and (drain_short_bypass = '0') and (drain_fcs_dv_seen = '1');
 				frame_good := (drain_fcs_full_ok = '1') or (drain_fcs_short_ok = '1') or fec_recovered;
 				if frame_good then
 					frame_ok_o <= '1';

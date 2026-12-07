@@ -5,6 +5,10 @@
 -- behaviour at a frame end, seen on the PRO1 with a DL8); full / short with one payload bit flipped. Every good frame's
 -- block must be reported ok and bit-exact (all samples, all aux words); a corrupted one must not; frame_short_o must
 -- count the good short frames. A short checksum followed by extra bytes must be rejected.
+-- Every frame goes to two deframers at once: G_FEC_ENABLE false and true. With FEC, a full frame with one bad payload
+-- bit is repaired (bit-exact, frame_fec_corr_o); a short frame with a bad checksum is never repaired (its row 10 has
+-- the checksum where the global parity should be), neither is a full frame cut before its checksum. A runt frame
+-- 60 clocks after a full frame (inside the FEC row-10 drain) must not spoil that full frame's block.
 -- License: GPL-3.0-or-later
 library ieee;
 use ieee.std_logic_1164.all;
@@ -16,10 +20,12 @@ end entity;
 
 architecture sim of tb_rx_v1short is
 	-- what each block is sent as
-	type kind_t is (FULL, SHORT, FULL_TOGGLE, SHORT_TOGGLE, FULL_BAD, SHORT_BAD, SHORT_EXTRA, SHORT_EXTRA_TOGGLE);
+	type kind_t is (FULL, SHORT, FULL_TOGGLE, SHORT_TOGGLE, FULL_BAD, SHORT_BAD, SHORT_EXTRA, SHORT_EXTRA_TOGGLE,
+					SHORT_ROW10_2BIT, FULL_CUT, FULL_THEN_RUNT);
 	type plan_t is array (natural range <>) of kind_t;
 	constant PLAN : plan_t := (FULL, SHORT, SHORT, SHORT, FULL, FULL_TOGGLE, SHORT_TOGGLE, SHORT_BAD, FULL_BAD,
-							   SHORT, SHORT_TOGGLE, FULL, SHORT, FULL_TOGGLE, SHORT, SHORT_EXTRA, SHORT_EXTRA_TOGGLE, SHORT);
+							   SHORT, SHORT_TOGGLE, FULL, SHORT, FULL_TOGGLE, SHORT, SHORT_EXTRA, SHORT_EXTRA_TOGGLE, SHORT,
+							   SHORT_ROW10_2BIT, SHORT, FULL_CUT, FULL, FULL_THEN_RUNT, SHORT_BAD, SHORT);
 	signal clk			: std_logic := '0';
 	signal rst			: std_logic := '1';
 	signal start, assm	: std_logic := '0';
@@ -39,23 +45,19 @@ architecture sim of tb_rx_v1short is
 	-- replay into the deframer
 	signal dv			: std_logic := '0';
 	signal rd			: std_logic_vector(1 downto 0) := "00";
-	signal rwe, awe		: std_logic;
-	signal rwaddr		: unsigned(8 downto 0);
-	signal rwdata		: std_logic_vector(23 downto 0);
-	signal awaddr		: unsigned(7 downto 0);
-	signal awdata		: std_logic_vector(15 downto 0);
-	signal bdone, bok, bpage : std_logic;
-	signal bbase		: unsigned(8 downto 0);
-	signal fshort		: std_logic;
-	signal nshort		: natural := 0;
+	-- per deframer: 0 = G_FEC_ENABLE false, 1 = true
 	type ram_t is array (0 to 511) of std_logic_vector(23 downto 0);
-	signal rxram		: ram_t := (others => (others => '0'));
 	type aram_t is array (0 to 255) of std_logic_vector(15 downto 0);
-	signal auxram		: aram_t := (others => (others => '0'));
-	-- block reports, written by the monitor process only
-	signal ndone		: natural := 0;
-	signal got_ok, got_page : std_logic := '0';
-	signal got_base		: unsigned(8 downto 0);
+	type ram2_t is array (0 to 1) of ram_t;
+	type aram2_t is array (0 to 1) of aram_t;
+	type nat2_t is array (0 to 1) of natural;
+	type base2_t is array (0 to 1) of unsigned(8 downto 0);
+	signal rxram		: ram2_t := (others => (others => (others => '0')));
+	signal auxram		: aram2_t := (others => (others => (others => '0')));
+	-- block reports, written by the monitor processes only
+	signal ndone, nshort, ncorr : nat2_t := (0, 0);
+	signal got_ok, got_page : std_logic_vector(0 to 1) := "00";
+	signal got_base		: base2_t;
 
 	procedure say(s : string) is
 		variable l : line;
@@ -92,20 +94,32 @@ begin
 		end if;
 	end process;
 
-	u_rx : entity work.aes50_rx_deframer
-		generic map (G_AW => 9)
-		port map (clk_i => clk, rst_i => rst, fs48_i => '1', rmii_crs_dv_i => dv, rmii_rxd_i => rd,
-				  ram_we_o => rwe, ram_addr_o => rwaddr, ram_data_o => rwdata, aux_we_o => awe, aux_addr_o => awaddr,
-				  aux_data_o => awdata, blk_done_o => bdone, blk_base_o => bbase, blk_page_o => bpage, blk_ok_o => bok,
-				  blk_assm_o => open, frame_ok_o => open, frame_err_o => open, frame_short_o => fshort, sync_o => open);
-	process (clk) begin
-		if rising_edge(clk) then
-			if rwe = '1' then rxram(to_integer(rwaddr)) <= rwdata; end if;
-			if awe = '1' then auxram(to_integer(awaddr)) <= awdata; end if;
-			if fshort = '1' then nshort <= nshort + 1; end if;
-			if bdone = '1' then ndone <= ndone + 1; got_ok <= bok; got_page <= bpage; got_base <= bbase; end if;
-		end if;
-	end process;
+	gen_rx : for i in 0 to 1 generate
+		signal rwe, awe		: std_logic;
+		signal rwaddr		: unsigned(8 downto 0);
+		signal rwdata		: std_logic_vector(23 downto 0);
+		signal awaddr		: unsigned(7 downto 0);
+		signal awdata		: std_logic_vector(15 downto 0);
+		signal bdone, bok, bpage, fshort, fcorr : std_logic;
+		signal bbase		: unsigned(8 downto 0);
+	begin
+		u_rx : entity work.aes50_rx_deframer
+			generic map (G_AW => 9, G_FEC_ENABLE => i = 1)
+			port map (clk_i => clk, rst_i => rst, fs48_i => '1', rmii_crs_dv_i => dv, rmii_rxd_i => rd,
+					  ram_we_o => rwe, ram_addr_o => rwaddr, ram_data_o => rwdata, aux_we_o => awe, aux_addr_o => awaddr,
+					  aux_data_o => awdata, blk_done_o => bdone, blk_base_o => bbase, blk_page_o => bpage, blk_ok_o => bok,
+					  blk_assm_o => open, frame_ok_o => open, frame_err_o => open, frame_short_o => fshort,
+					  frame_fec_corr_o => fcorr, sync_o => open);
+		process (clk) begin
+			if rising_edge(clk) then
+				if rwe = '1' then rxram(i)(to_integer(rwaddr)) <= rwdata; end if;
+				if awe = '1' then auxram(i)(to_integer(awaddr)) <= awdata; end if;
+				if fshort = '1' then nshort(i) <= nshort(i) + 1; end if;
+				if fcorr = '1' then ncorr(i) <= ncorr(i) + 1; end if;
+				if bdone = '1' then ndone(i) <= ndone(i) + 1; got_ok(i) <= bok; got_page(i) <= bpage; got_base(i) <= bbase; end if;
+			end if;
+		end process;
+	end generate;
 
 	process
 		type bytes_t is array (0 to 1433) of std_logic_vector(7 downto 0);
@@ -113,14 +127,15 @@ begin
 		variable nby	: natural;
 		variable crc	: std_logic_vector(31 downto 0);
 		variable errors	: natural := 0;
-		variable nok, nbad, want_short : natural := 0;
+		variable nok, nbad, want_short, want_corr : nat2_t := (0, 0);
 		variable k		: kind_t;
 		variable is_short, toggle, bad : boolean;
 		variable d, dd	: natural;
 		variable b8		: std_logic_vector(7 downto 0);
 		variable x		: std_logic_vector(23 downto 0);
-		variable n0		: natural;
-		variable got	: boolean;
+		variable n0		: nat2_t;
+		variable got, bad_i : boolean;
+		variable nrx	: natural;
 		function crc32(c : std_logic_vector(31 downto 0); b : std_logic_vector(7 downto 0)) return std_logic_vector is
 			variable r : std_logic_vector(31 downto 0) := c xor (x"000000" & b);
 		begin
@@ -133,9 +148,12 @@ begin
 		wait for 50 ns; rst <= '0';
 		for b in PLAN'range loop
 			k := PLAN(b);
-			is_short := k = SHORT or k = SHORT_TOGGLE or k = SHORT_BAD or k = SHORT_EXTRA or k = SHORT_EXTRA_TOGGLE;
+			is_short := k = SHORT or k = SHORT_TOGGLE or k = SHORT_BAD or k = SHORT_EXTRA or k = SHORT_EXTRA_TOGGLE or
+						k = SHORT_ROW10_2BIT;
 			toggle := k = FULL_TOGGLE or k = SHORT_TOGGLE or k = SHORT_EXTRA_TOGGLE;
-			bad := k = FULL_BAD or k = SHORT_BAD or k = SHORT_EXTRA or k = SHORT_EXTRA_TOGGLE;
+			-- bad for the deframer without FEC; with FEC, FULL_BAD (one bit) is repaired
+			bad := k = FULL_BAD or k = SHORT_BAD or k = SHORT_EXTRA or k = SHORT_EXTRA_TOGGLE or k = SHORT_ROW10_2BIT or
+				   k = FULL_CUT;
 			-- frame the block
 			wait until rising_edge(clk);
 			blk <= b; if b = 0 then assm <= '1'; else assm <= '0'; end if;
@@ -160,8 +178,13 @@ begin
 				for i in 1430 to 1433 loop by(i) := x"00"; end loop;
 			end if;
 			if k = FULL_BAD or k = SHORT_BAD then by(600) := by(600) xor x"10"; end if;	-- one bit in the payload
+			if k = SHORT_ROW10_2BIT then							-- two bits in row 10 (bytes 1302..1425)
+				by(1310) := by(1310) xor x"01"; by(1350) := by(1350) xor x"01";
+			end if;
+			if k = FULL_CUT then nby := 1430; end if;				-- the full frame up to its checksum, which is missing
 			-- replay: preamble + SFD, then the bytes; CRS_DV toggles (low on even dibits) over the last 4 bytes
 			n0 := ndone;
+			-- the inter-frame gap covers the FEC row-10 drain (about 406 clocks)
 			for i in 0 to 31 loop
 				wait until rising_edge(clk); dv <= '1'; rd <= cap(i);
 			end loop;
@@ -175,40 +198,67 @@ begin
 				end loop;
 			end loop;
 			wait until rising_edge(clk); dv <= '0'; rd <= "00";
-			for i in 1 to 80 loop wait until rising_edge(clk); end loop;		-- inter-frame gap (> 12 bytes)
-			-- the verdict
-			got := ndone > n0;
-			if bad then
-				if got and got_ok = '1' then errors := errors + 1; say("FAIL detail: block " & integer'image(b) & " (" & kind_t'image(k) & ") corrupted but reported ok"); end if;
-				nbad := nbad + 1;
+			if k = FULL_THEN_RUNT then
+				-- a runt frame 60 clocks later, inside the FEC row-10 drain of the full frame
+				for i in 1 to 60 loop wait until rising_edge(clk); end loop;
+				for i in 0 to 31 loop wait until rising_edge(clk); dv <= '1'; rd <= cap(i); end loop;
+				for i in 0 to 39 loop wait until rising_edge(clk); dv <= '1'; rd <= "10"; end loop;
+				wait until rising_edge(clk); dv <= '0'; rd <= "00";
+				for i in 1 to 400 loop wait until rising_edge(clk); end loop;
 			else
-				if is_short then want_short := want_short + 1; end if;
-				if not got or got_ok /= '1' then
-					errors := errors + 1; say("FAIL detail: block " & integer'image(b) & " (" & kind_t'image(k) & ") not reported ok");
+				for i in 1 to 500 loop wait until rising_edge(clk); end loop;
+			end if;
+			-- the verdict, per deframer
+			for r in 0 to 1 loop
+				bad_i := bad and not (r = 1 and k = FULL_BAD);
+				got := ndone(r) > n0(r);
+				if bad_i then
+					if got and got_ok(r) = '1' then
+						errors := errors + 1;
+						say("FAIL detail: FEC " & integer'image(r) & " block " & integer'image(b) & " (" & kind_t'image(k) & ") corrupted but reported ok");
+					end if;
+					nbad(r) := nbad(r) + 1;
 				else
-					nok := nok + 1;
-					for s in 0 to 5 loop
-						for ch in 0 to 47 loop
-							x := rxram(to_integer(got_base + to_unsigned(48 * s + ch, 9)));
-							if x /= pat(b, 48 * s + ch) then
+					if is_short then want_short(r) := want_short(r) + 1; end if;
+					if r = 1 and k = FULL_BAD then want_corr(r) := want_corr(r) + 1; end if;
+					if not got or got_ok(r) /= '1' then
+						errors := errors + 1;
+						say("FAIL detail: FEC " & integer'image(r) & " block " & integer'image(b) & " (" & kind_t'image(k) & ") not reported ok");
+					else
+						nok(r) := nok(r) + 1;
+						for s in 0 to 5 loop
+							for ch in 0 to 47 loop
+								x := rxram(r)(to_integer(got_base(r) + to_unsigned(48 * s + ch, 9)));
+								if x /= pat(b, 48 * s + ch) then
+									errors := errors + 1;
+									if errors < 6 then say("FAIL detail: FEC " & integer'image(r) & " block " & integer'image(b) & " s " & integer'image(s) & " ch " & integer'image(ch)); end if;
+								end if;
+							end loop;
+						end loop;
+						for j in 0 to 43 loop
+							if auxram(r)(to_integer(unsigned'(got_page(r) & to_unsigned(j, 7)))) /= apat(b, j) then
 								errors := errors + 1;
-								if errors < 6 then say("FAIL detail: block " & integer'image(b) & " s " & integer'image(s) & " ch " & integer'image(ch)); end if;
+								if errors < 6 then say("FAIL detail: FEC " & integer'image(r) & " block " & integer'image(b) & " aux word " & integer'image(j)); end if;
 							end if;
 						end loop;
-					end loop;
-					for j in 0 to 43 loop
-						if auxram(to_integer(unsigned'(got_page & to_unsigned(j, 7)))) /= apat(b, j) then
-							errors := errors + 1;
-							if errors < 6 then say("FAIL detail: block " & integer'image(b) & " aux word " & integer'image(j)); end if;
-						end if;
-					end loop;
+					end if;
 				end if;
-			end if;
+			end loop;
 		end loop;
-		if nshort /= want_short then errors := errors + 1; say("FAIL detail: frame_short_o " & integer'image(nshort) & ", want " & integer'image(want_short)); end if;
-		say("tb_rx_v1short: " & integer'image(nok) & " good frames bit-exact (" & integer'image(want_short) & " short), " & integer'image(nbad) & " corrupted rejected");
+		for r in 0 to 1 loop
+			if nshort(r) /= want_short(r) then
+				errors := errors + 1;
+				say("FAIL detail: FEC " & integer'image(r) & " frame_short_o " & integer'image(nshort(r)) & ", want " & integer'image(want_short(r)));
+			end if;
+			if ncorr(r) /= want_corr(r) then
+				errors := errors + 1;
+				say("FAIL detail: FEC " & integer'image(r) & " frame_fec_corr_o " & integer'image(ncorr(r)) & ", want " & integer'image(want_corr(r)));
+			end if;
+			say("tb_rx_v1short: FEC " & integer'image(r) & ": " & integer'image(nok(r)) & " good frames bit-exact (" &
+				integer'image(want_short(r)) & " short, " & integer'image(want_corr(r)) & " FEC-repaired), " & integer'image(nbad(r)) & " corrupted rejected");
+		end loop;
 		if errors = 0 then
-			say("PASS tb_rx_v1short: full and v1-style short frames (1430 bytes) both accepted bit-exact, also with CRS_DV toggling at the frame end; corrupted full and short frames rejected; short frames counted");
+			say("PASS tb_rx_v1short: without and with FEC: full and v1-style short frames (1430 bytes) accepted bit-exact, also with CRS_DV toggling at the frame end; corrupted short frames (also two bits in row 10) and a full frame cut before its checksum rejected, never FEC-repaired; a one-bit full frame repaired with FEC; a runt in the FEC drain harmless; short frames counted");
 		else
 			say("FAIL tb_rx_v1short: " & integer'image(errors) & " errors");
 		end if;

@@ -87,7 +87,7 @@ The defaults give the same feature set of v1.
 | **G_FSYNC_DELAY** | `0` | TDM: MSB of slot 0 aligned with the WCLK edge (as in v1), 1 = one BCLK later (for OpenX32 integration) |
 | **G_TX_LEAD_ADJ** | `0` | fine adjustment of the TX block alignment against the ASSM, in frames (keep at 0) |
 | **G_SIM_ASSM_SAMPLES** | `2048` | simulation only: shorter ASSM period |
-| **G_FEC_ENABLE** | `false` | `true`: AES50-2011 row-level SECDED FEC on RX (corrects 1-bit / 32-bit burst errors per row) |
+| **G_FEC_ENABLE** | `false` | `true`: AES50-2011 row-level SECDED FEC on RX (corrects 1-bit / 32-bit burst errors per row). Only full-length frames are repaired: a v1-style short frame (1430 bytes) or a frame cut before its checksum is accepted only with a good checksum |
 | **G_STRICT_ASSM_PAIR** | `false` | `true`: require an adjacent AES50-2011 short/long ASSM pulse pair (`6/16 → 10/16` or inverted `10/16 → 6/16`) on RX |
 | **G_STRICT_HEADER** | `false` | `false`: accept valid-CRC-8 audio headers with alternate version/flags/reserved octets; `true`: require exact v3.1 / `0x01`/`0x11` / `0x00` / `0x00` header octets |
 | **G_MDIX_SEED** | `"10110101011"` | Non-zero 11-bit LFSR seed for pseudo-random MDI/MDI-X dwell and toggle intervals |

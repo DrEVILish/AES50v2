@@ -7,6 +7,10 @@
 -- channels, both cores restarted at the new rate). After every event both directions must come back and play
 -- 120 consecutive periods bit-exact (aux: 10 blocks). The ASSM period is shortened to 64 samples for both cores
 -- (G_ASSM_FRAMES) and the clock-ok time to 0.1 ms to keep the bench short (GHDL mcode).
+-- Relink deadline (scaled, not a hardware recovery time): two consecutive bit-exact periods both ways within 2.5 ms
+-- of each event (5 ms for the far-end reset).
+-- aux_rx_gap_o: a block whose aux words do not follow the last received ones must carry it (unless the sender's idle
+-- pattern is on either side of the jump); every event's relink must show one or two such blocks (not more: the flag is not stuck on).
 -- License: GPL-3.0-or-later
 library ieee;
 use ieee.std_logic_1164.all;
@@ -38,6 +42,7 @@ architecture sim of tb_par_loop is
 		areq			: std_logic;
 		acnt			: unsigned(5 downto 0);
 		arf				: std_logic;
+		agap			: std_logic;
 		ard				: std_logic_vector(15 downto 0);
 		ok, rxok, txst	: std_logic;
 	end record;
@@ -51,7 +56,7 @@ architecture sim of tb_par_loop is
 	type s16_t is array (0 to 1) of std_logic_vector(15 downto 0);
 	signal pwe, pawe	: std_logic_vector(0 to 1) := "00";
 	-- aux readers (like the aux decoder: pull a word, take it two clocks later), one element per side
-	signal prd, rv, rf	: std_logic_vector(0 to 1) := "00";
+	signal prd, rv, rf, rg : std_logic_vector(0 to 1) := "00";
 	signal rdw			: s16_t := (others => (others => '0'));
 	signal pch			: s6_t := (others => (others => '0'));
 	signal ps			: s24_t := (others => (others => '0'));
@@ -59,6 +64,7 @@ architecture sim of tb_par_loop is
 	-- consecutive good periods / aux blocks seen by A (from B) and by B (from A)
 	type nat2_t is array (0 to 1) of natural;
 	signal runs, aruns		: nat2_t := (0, 0);
+	signal gaps, gap_miss	: nat2_t := (0, 0);		-- blocks flagged by aux_rx_gap_o (since clear); unflagged jumps
 	alias run_a	: natural is runs(0);
 	alias run_b	: natural is runs(1);
 	alias arun_a : natural is aruns(0);
@@ -89,7 +95,7 @@ begin
 				  sample_tick_o => A.tick, par_in_we_i => pwe(0), par_in_ch_i => pch(0), par_in_sample_i => ps(0),
 				  par_out_valid_o => A.ov, par_out_ch_o => A.och, par_out_phase_o => A.oph, par_out_sample_o => A.os,
 				  aux_tx_req_o => A.areq, aux_tx_we_i => pawe(0), aux_tx_data_i => pad(0),
-				  aux_rx_count_o => A.acnt, aux_rx_rd_i => prd(0), aux_rx_first_o => A.arf, aux_rx_data_o => A.ard,
+				  aux_rx_count_o => A.acnt, aux_rx_rd_i => prd(0), aux_rx_first_o => A.arf, aux_rx_data_o => A.ard, aux_rx_gap_o => A.agap,
 				  aes_ok_o => A.ok, rx_ok_o => A.rxok, tx_started_o => A.txst, tx_frame_o => open, rx_frame_ok_o => open,
 				  rx_frame_err_o => open, rx_block_o => open, rx_block_drop_o => open, rx_assm_o => open,
 				  fmt_valid_o => open, fmt_bad_o => open, fmt_o => open);
@@ -103,7 +109,7 @@ begin
 				  sample_tick_o => B.tick, par_in_we_i => pwe(1), par_in_ch_i => pch(1), par_in_sample_i => ps(1),
 				  par_out_valid_o => B.ov, par_out_ch_o => B.och, par_out_phase_o => B.oph, par_out_sample_o => B.os,
 				  aux_tx_req_o => B.areq, aux_tx_we_i => pawe(1), aux_tx_data_i => pad(1),
-				  aux_rx_count_o => B.acnt, aux_rx_rd_i => prd(1), aux_rx_first_o => B.arf, aux_rx_data_o => B.ard,
+				  aux_rx_count_o => B.acnt, aux_rx_rd_i => prd(1), aux_rx_first_o => B.arf, aux_rx_data_o => B.ard, aux_rx_gap_o => B.agap,
 				  aes_ok_o => B.ok, rx_ok_o => B.rxok, tx_started_o => B.txst, tx_frame_o => open, rx_frame_ok_o => open,
 				  rx_frame_err_o => open, rx_block_o => open, rx_block_drop_o => open, rx_assm_o => open,
 				  fmt_valid_o => open, fmt_bad_o => open, fmt_o => open);
@@ -153,7 +159,8 @@ begin
 					when 1 => ph := 2;
 					when 2 =>
 						rv(side) <= '1';
-						if side = 0 then rf(side) <= A.arf; rdw(side) <= A.ard; else rf(side) <= B.arf; rdw(side) <= B.ard; end if;
+						if side = 0 then rf(side) <= A.arf; rdw(side) <= A.ard; rg(side) <= A.agap;
+						else rf(side) <= B.arf; rdw(side) <= B.ard; rg(side) <= B.agap; end if;
 						ph := 3;
 					when others => ph := 0;
 				end case;
@@ -174,6 +181,9 @@ begin
 			variable run	: natural := 0;
 			variable alast, arun : natural := 0;
 			variable afirst	: boolean := true;
+			variable aseen	: boolean := false;		-- a word was received (not reset by clear)
+			variable pidle, cidle : boolean := false;	-- previous / this block is the sender's idle pattern
+			variable ngap, nmiss : natural := 0;
 		begin
 			if rising_edge(clk) then
 				if side = 0 then v := A.ov; och := A.och; oph := A.oph; os := A.os;
@@ -196,6 +206,14 @@ begin
 				end if;
 				if arv = '1' then
 					if arf = '1' then
+						-- an empty page goes out as the idle pattern (first word x"F3FE"): a jump from or to it is
+						-- the sender's, not a loss
+						cidle := ard = x"F3FE";
+						if rg(side) = '1' then ngap := ngap + 1;
+						elsif aseen and not pidle and not cidle and to_integer(unsigned(ard)) /= (alast + 1) mod 2 ** 16 then
+							nmiss := nmiss + 1;
+						end if;
+						aseen := true; pidle := cidle;
 						if not afirst and to_integer(unsigned(ard)) = (alast + 1) mod 2 ** 16 then arun := arun + 1; else arun := 0; end if;
 						afirst := false;
 					elsif to_integer(unsigned(ard)) /= (alast + 1) mod 2 ** 16 then
@@ -203,8 +221,8 @@ begin
 					end if;
 					alast := to_integer(unsigned(ard));
 				end if;
-				if clear = '1' then run := 0; arun := 0; afirst := true; end if;
-				runs(side) <= run; aruns(side) <= arun;
+				if clear = '1' then run := 0; arun := 0; afirst := true; ngap := 0; end if;
+				runs(side) <= run; aruns(side) <= arun; gaps(side) <= ngap; gap_miss(side) <= nmiss;
 			end if;
 		end process;
 	end generate;
@@ -212,36 +230,51 @@ begin
 	process
 		variable errors : natural := 0;
 		variable t0 : time;
-		procedure await(name : string; tmax : time) is
+		procedure await(name : string; tfast, tmax : time) is
+			variable tf : time;
 		begin
 			clear <= '1'; wait for 1 us; clear <= '0';
 			t0 := now;
+			while not (run_a >= 2 and run_b >= 2) and now - t0 < tfast loop
+				wait for 20 us;
+			end loop;
+			tf := now - t0;
+			if not (run_a >= 2 and run_b >= 2) then
+				errors := errors + 1;
+				say("FAIL detail " & name & ": not two periods both ways within " & integer'image(tfast / 1 us) & " us");
+			end if;
 			while not (run_a >= 120 and run_b >= 120 and arun_a >= 10 and arun_b >= 10) and now - t0 < tmax loop
 				wait for 100 us;
 			end loop;
 			if run_a >= 120 and run_b >= 120 and arun_a >= 10 and arun_b >= 10 then
-				say("tb_par_loop: " & name & ": both ways bit-exact again after " & integer'image((now - t0) / 1 us) & " us");
+				say("tb_par_loop: " & name & ": two periods both ways after " & integer'image(tf / 1 us) & " us, 120 periods and 10 aux blocks after " &
+					integer'image((now - t0) / 1 us) & " us; aux_rx_gap_o blocks A " & integer'image(gaps(0)) & " B " & integer'image(gaps(1)));
 			else
 				errors := errors + 1;
 				say("FAIL detail " & name & ": runs A " & integer'image(run_a) & " B " & integer'image(run_b) &
 					" aux A " & integer'image(arun_a) & " B " & integer'image(arun_b));
 			end if;
+			if gaps(0) = 0 or gaps(1) = 0 or gaps(0) > 2 or gaps(1) > 2 then
+				errors := errors + 1;
+				say("FAIL detail " & name & ": want 1..2 aux_rx_gap_o blocks on relink (A " & integer'image(gaps(0)) & ", B " & integer'image(gaps(1)) & ")");
+			end if;
 		end procedure;
 	begin
 		wait for 100 ns;
 		rst_a <= '0'; rst_b <= '0';
-		await("48k start", 20 ms);
+		await("48k start", 2500 us, 20 ms);
 		cut <= '1'; wait for 3 ms; cut <= '0';
-		wait for 1 ms;
-		await("48k cable cut 3 ms", 20 ms);
+		await("48k cable cut 3 ms", 2500 us, 20 ms);
 		rst_b <= '1'; wait for 10 us; rst_b <= '0';
-		wait for 1 ms;
-		await("48k far-end reset", 20 ms);
+		await("48k far-end reset", 5 ms, 20 ms);
 		rst_a <= '1'; rst_b <= '1'; wait for 10 us; fs96 <= '1'; wait for 10 us; rst_a <= '0'; rst_b <= '0';
-		wait for 1 ms;
-		await("switch to 96k", 20 ms);
+		await("switch to 96k", 2500 us, 20 ms);
+		if gap_miss(0) /= 0 or gap_miss(1) /= 0 then
+			errors := errors + 1;
+			say("FAIL detail: aux blocks that jump without aux_rx_gap_o: A " & integer'image(gap_miss(0)) & " B " & integer'image(gap_miss(1)));
+		end if;
 		if errors = 0 then
-			say("PASS tb_par_loop: master <-> slave over the parallel interface, 48k (48 ch) and 96k (24 ch): every period bit-exact and in order both ways, aux words both ways; back after a 3 ms cable cut, a far-end reset and a rate switch");
+			say("PASS tb_par_loop: master <-> slave over the parallel interface, 48k (48 ch) and 96k (24 ch): every period bit-exact and in order both ways, aux words both ways; back after a 3 ms cable cut, a far-end reset and a rate switch, two periods within the scaled deadlines; aux_rx_gap_o marks every aux jump");
 		else
 			say("FAIL tb_par_loop: " & integer'image(errors) & " errors");
 		end if;

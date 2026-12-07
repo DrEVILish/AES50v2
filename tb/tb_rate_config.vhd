@@ -60,8 +60,13 @@ begin
   end process;
  end generate;
  process begin
- wait for 100 ns; rst <= '0'; wait for 8 ms;
- for i in counts'range loop assert counts(i) > 0 report "rate selection never sent a frame" severity failure; end loop;
+ wait for 100 ns; rst <= '0';
+ -- stop once every choice sent two valid frames (about 2.5 ms), at most 8 ms
+ for t in 1 to 80 loop
+  exit when counts(0) >= 2 and counts(1) >= 2 and counts(2) >= 2 and counts(3) >= 2;
+  wait for 100 us;
+ end loop;
+ for i in counts'range loop assert counts(i) >= 2 report "rate selection did not send two frames" severity failure; end loop;
  write(output, string'("PASS tb_rate_config: all four support/rate choices send the effective format and PLL ratio") & LF);
  std.env.stop; wait;
  end process;

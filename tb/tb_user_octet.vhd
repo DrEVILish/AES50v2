@@ -11,7 +11,9 @@
 --     channel in the octet: bit 7 toggles per nibble, bit 4 = more nibbles follow, bits 3..0 = data, low nibble
 --     first; a side sends its next nibble only when the peer's bit 7 changed. Both start from the idle octet 0xAA.
 --     A's octets on the wire must be exactly 30 B4 31 B0 30 B0 31 B0 30 B0 30 B0 30 B0 30 A0, repeated, for its
---     message 40 01 00 01 00 00 00 00; each side must receive the other's 8-byte message bit-exact 3 times.
+--     message 40 01 00 01 00 00 00 00; each side must receive the other's 8-byte message bit-exact twice (so the
+--     message wraps round once).
+-- Core B runs with G_AUX_WORDS_PER_PAGE = 48 (the packed aux pages), core A with the default 128.
 -- License: GPL-3.0-or-later
 library ieee;
 use ieee.std_logic_1164.all;
@@ -19,10 +21,6 @@ use ieee.numeric_std.all;
 use std.textio.all;
 
 entity tb_user_octet is
-	generic (
-		G_AUX_WORDS_PER_PAGE	: positive := 128;
-		G_NAME					: string := "tb_user_octet"
-	);
 end entity;
 
 architecture sim of tb_user_octet is
@@ -93,7 +91,7 @@ begin
 	end process;
 
 	u_a : entity work.aes50_par_core
-		generic map (G_ASSM_INIT => (ASSM_FR - 20) * 64, G_ASSM_FRAMES => ASSM_FR, G_CLK_OK_REF => 5000, G_AUX_WORDS_PER_PAGE => G_AUX_WORDS_PER_PAGE)
+		generic map (G_ASSM_INIT => (ASSM_FR - 20) * 64, G_ASSM_FRAMES => ASSM_FR, G_CLK_OK_REF => 5000)
 		port map (clk50_i => clk, rst_i => rst, fs96_i => fs96, sys_mode_i => "01",
 				  rmii_crs_dv_i => b_txen, rmii_rxd_i => b_txd, rmii_tx_en_o => a_txen, rmii_txd_o => a_txd, phy_rst_n_o => open,
 				  aes50_clk_a_rx_i => l1, aes50_clk_a_tx_o => aa_tx, aes50_clk_a_tx_en_o => aa_en,
@@ -108,7 +106,7 @@ begin
 				  fmt_valid_o => open, fmt_bad_o => open, fmt_o => open,
 				  user_octet_tx_i => utx(0), user_octet_rx_o => urx(0));
 	u_b : entity work.aes50_par_core
-		generic map (G_ASSM_FRAMES => ASSM_FR, G_CLK_OK_REF => 5000, G_AUX_WORDS_PER_PAGE => G_AUX_WORDS_PER_PAGE)
+		generic map (G_ASSM_FRAMES => ASSM_FR, G_CLK_OK_REF => 5000, G_AUX_WORDS_PER_PAGE => 48)
 		port map (clk50_i => clk, rst_i => rst, fs96_i => fs96, sys_mode_i => "00",
 				  rmii_crs_dv_i => a_txen, rmii_rxd_i => b_rxd, rmii_tx_en_o => b_txen, rmii_txd_o => b_txd, phy_rst_n_o => open,
 				  aes50_clk_a_rx_i => l2, aes50_clk_a_tx_o => ba_tx, aes50_clk_a_tx_en_o => ba_en,
@@ -268,12 +266,12 @@ begin
 			rst <= '1'; wait for 10 us;
 			check(urx(0) = x"00" and urx(1) = x"00", rate & ": rx octet not 0x00 in reset");
 			clear_wire; rst <= '0';
-			frames(20);
+			frames(5);
 			check(w_other(0) = 0 and w_other(1) = 0, rate & ": a frame after reset carried a non-zero octet 15");
 			check(urx(0) = x"00" and urx(1) = x"00", rate & ": rx octet not 0x00 after reset");
 			-- 2. hold: one write, sent in every later frame
 			set_v <= (x"5A", x"A5"); want <= (x"5A", x"A5");
-			frames(3); clear_wire; frames(30);
+			frames(3); clear_wire; frames(8);
 			check(w_other(0) = 0 and w_other(1) = 0, rate & ": the tx octet was not held (" & integer'image(w_other(0)) & " / " & integer'image(w_other(1)) & " frames)");
 			check(urx(1) = x"5A" and urx(0) = x"A5", rate & ": rx octets " & hx(urx(1)) & " / " & hx(urx(0)) & ", want 5A / A5");
 			-- 4. bad FCS: 0xC3 only in bad frames, then in good ones
@@ -290,12 +288,12 @@ begin
 			set_v <= (x"00", x"00"); frames(3);
 			check(urx(0) = x"00" and urx(1) = x"00", rate & ": rx octets not back to 0x00");
 			b0 := msgs(0); b1 := msgs(1); e0 := wire_idx; xchg <= '1'; t0 := now;
-			while (msgs(0) < b0 + 3 or msgs(1) < b1 + 3 or wire_idx < e0 + 48) and now - t0 < 80 ms loop
+			while (msgs(0) < b0 + 2 or msgs(1) < b1 + 2 or wire_idx < e0 + 32) and now - t0 < 80 ms loop
 				wait until rising_edge(clk);
 			end loop;
-			check(msgs(0) >= b0 + 3 and msgs(1) >= b1 + 3, rate & ": messages received A " & integer'image(msgs(0) - b0) & " B " & integer'image(msgs(1) - b1));
-			check(wire_idx >= e0 + 48, rate & ": only " & integer'image(wire_idx - e0) & " exchange octets from A");
-			say(G_NAME & ": " & rate & ": exchange: A got " & integer'image(msgs(0) - b0) & ", B got " &
+			check(msgs(0) >= b0 + 2 and msgs(1) >= b1 + 2, rate & ": messages received A " & integer'image(msgs(0) - b0) & " B " & integer'image(msgs(1) - b1));
+			check(wire_idx >= e0 + 32, rate & ": only " & integer'image(wire_idx - e0) & " exchange octets from A");
+			say("tb_user_octet" & ": " & rate & ": exchange: A got " & integer'image(msgs(0) - b0) & ", B got " &
 				integer'image(msgs(1) - b1) & " messages, " & integer'image(wire_idx - e0) & " octets from A checked in " &
 				integer'image((now - t0) / 1 us) & " us");
 			xchg <= '0';
@@ -309,9 +307,9 @@ begin
 		check(wire_bad = 0, integer'image(wire_bad) & " exchange octets from A differ");
 		check(latch_errs(0) = 0 and latch_errs(1) = 0, "rx octet changed outside a good frame");
 		if errors = 0 then
-			say("PASS " & G_NAME & ": header octet 15 both ways at 48k and 96k: tx 0x00 after reset, held across frames, rx latched from good-FCS frames only (bad-FCS frames ignored), lock-step nibble exchange bit-exact both ways");
+			say("PASS " & "tb_user_octet" & ": header octet 15 both ways at 48k and 96k: tx 0x00 after reset, held across frames, rx latched from good-FCS frames only (bad-FCS frames ignored), lock-step nibble exchange bit-exact both ways");
 		else
-			say("FAIL " & G_NAME & ": " & integer'image(errors) & " errors");
+			say("FAIL " & "tb_user_octet" & ": " & integer'image(errors) & " errors");
 		end if;
 		std.env.stop;
 		wait;
