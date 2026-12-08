@@ -1,6 +1,6 @@
 -- tb_mdix_plllock.vhd: verifies that MDI-X freezes as soon as both sync pairs are active,
 -- even while the external PLL is still locking (pll_lock_n_i = '1'), and still toggles when
--- a sync pair is missing.
+-- a sync pair is missing. An all-zero G_MDIX_SEED runs like the default seed.
 -- License: GPL-3.0-or-later
 library ieee;
 use ieee.std_logic_1164.all;
@@ -18,6 +18,7 @@ architecture sim of tb_mdix_plllock is
 	signal drive_b		: boolean := false;
 	signal pll_lock_n	: std_logic := '1';
 	signal mdix			: std_logic;
+	signal mdix_seed0	: std_logic;
 	signal clock_ok		: std_logic;
 	signal health_good	: std_logic;
 
@@ -54,6 +55,20 @@ begin
 			rx_ok_o					=> open,
 			clk625_o				=> open
 		);
+
+	-- an all-zero seed (an LFSR lock-up) must fall back to the default seed: same MDI-X as u_dut at every clock
+	u_seed0 : entity work.aes50_link_ctrl
+		generic map (G_MDIX_SEED => "00000000000")
+		port map (clk_i => clk, rst_i => rst, aes_clk_a_rx_i => clk_a, aes_clk_b_rx_i => clk_b,
+				  pll_lock_n_i => pll_lock_n, rx_dv_i => '0', wd_aes_clk_timeout_i => 25,
+				  wd_aes_rx_dv_timeout_i => 7500, mdix_timer_1ms_i => 500, aes_clk_ok_ref_i => 200,
+				  mdix_o => mdix_seed0, aes_clock_ok_o => open, clock_health_good_o => open, rx_ok_o => open,
+				  clk625_o => open);
+	process (clk) begin
+		if rising_edge(clk) then
+			assert mdix_seed0 = mdix report "G_MDIX_SEED = 0 does not run like the default seed" severity failure;
+		end if;
+	end process;
 
 	process
 		variable errors		: natural := 0;
@@ -107,7 +122,7 @@ begin
 		end if;
 
 		if errors = 0 then
-			say("PASS tb_mdix_plllock: MDI-X toggles with missing pair, freezes during PLL lock when both pairs are active, and clock_ok/health_good follow PLL lock");
+			say("PASS tb_mdix_plllock: MDI-X toggles with missing pair, freezes during PLL lock when both pairs are active, and clock_ok/health_good follow PLL lock; a zero seed falls back to the default");
 		else
 			say("FAIL tb_mdix_plllock: " & integer'image(errors) & " errors");
 		end if;

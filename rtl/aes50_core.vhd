@@ -402,7 +402,8 @@ begin
 
 	-- ================================================================ audio clock domain
 	u_clk : entity work.aes50_clk_audio
-		generic map (G_ASSM_SAMPLES => G_SIM_ASSM_SAMPLES, G_STRICT_ASSM_PAIR => G_STRICT_ASSM_PAIR)
+		generic map (G_ASSM_SAMPLES => G_SIM_ASSM_SAMPLES, G_STRICT_ASSM_PAIR => G_STRICT_ASSM_PAIR,
+					 G_WCLK_ALIGN => G_SIM_ASSM_SAMPLES / 2 - 1)		-- 1023 in hardware
 		port map (
 			clk_i => clk_1024xfs_from_pll_i, rst_i => audio_rst,
 			sys_mode_i => sys_mode_i, i2s_i => i2s_mode,

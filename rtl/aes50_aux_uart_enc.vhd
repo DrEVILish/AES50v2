@@ -154,6 +154,9 @@ begin
 
 			-- the fetch states emit no bit and finish even after the block's last word: the FIFO has already popped
 			if active = '1' or state = S_FETCH1 or state = S_FETCH2 then
+				if frame_start then							-- S_DATA overrides: its first bit seeds the scrambler
+					scrambler <= (others => '0');
+				end if;
 				case state is
 					when S_DELIM =>
 						ones_cnt <= 0;
@@ -169,22 +172,13 @@ begin
 						else
 							delim_bit <= delim_bit + 1;
 						end if;
-						if frame_start then
-							scrambler <= (others => '0');
-						end if;
 
 					when S_FETCH1 =>
 						state <= S_FETCH2;
-						if frame_start then
-							scrambler <= (others => '0');
-						end if;
 
 					when S_FETCH2 =>
 						byte_reg <= fifo_data;
 						state	 <= S_DATA;
-						if frame_start then
-							scrambler <= (others => '0');
-						end if;
 
 					when S_DATA =>
 						if frame_start then						-- first bit of a frame: unscrambled
@@ -234,9 +228,6 @@ begin
 								fifo_rd	<= '1';
 								state	<= S_FETCH1;
 							end if;
-						end if;
-						if frame_start then
-							scrambler <= (others => '0');
 						end if;
 				end case;
 

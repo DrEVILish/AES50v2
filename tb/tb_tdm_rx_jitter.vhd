@@ -1,8 +1,9 @@
 -- tb_tdm_rx_jitter.vhd: verifies aes50_tdm_serdes RX playout under:
 --   1) 1-frame startup delay + arrival jitter wandering +-120 BCLKs across cap_pos = last_pos - 16
 --      (0 dropped blocks, 0 underrun zero-frames, every block played bit-exact in order),
---   2) exact same-cycle push + pop collision at cap_pos = last_pos - 16 with a block already queued
---      (neither the popped nor the newly pushed block is dropped).
+--   2) a push in every phase of the frame (so also the exact cycle cap_pos = last_pos - 16) while one block pops,
+--      and an arrival exactly as the last frame of a block ends with nothing queued (bypass): no block dropped,
+--   3) a full queue (oldest block dropped) and a push in every phase while one of two queued blocks pops.
 -- License: GPL-3.0-or-later
 library ieee;
 use ieee.std_logic_1164.all;
@@ -79,6 +80,10 @@ begin
 		variable exp_blk	: natural := 1;
 		variable exp_frm	: natural := 0;
 		variable gaps_after_start : natural := 0;
+		type nat5_t is array (1 to 4) of natural;
+		variable ids, gp	: nat5_t;
+		variable nb, pend, n_early : natural;
+		variable bad, early, late, seen_late : boolean;
 
 		procedure step_bclk is
 		begin
@@ -176,54 +181,87 @@ begin
 			say("FAIL detail (jitter): got_blks=" & integer'image(got_blks) & " gaps=" & integer'image(gaps_after_start));
 		end if;
 
-		-- Test 2: Exact same-cycle push + pop collision at cap_pos = last_pos - 16 (239)
-		-- Reset capture and queue block 20 (idle -> 1-frame hold), then push block 21 so its
-		-- synchronized edge (2 BCLKs after toggle) hits the EXACT cycle cap_pos = 239 when block 20 pops!
-		cap_cnt <= 0;
-		while bclk_in_frm /= 100 loop step_bclk; end loop;
-		push_block(20);
-		-- At bclk_in_frm = 239 of this frame, rx_start_hold clears; at bclk_in_frm = 239 of the NEXT frame, block 20 pops!
-		for i in 1 to 256 loop step_bclk; end loop;
-		-- Wait until bclk_in_frm = 237 so rx_blk_sync(2)/=rx_blk_sync(1) fires on cap_pos = 239!
-		-- (Note: rx_blk_sync is a 3-FF chain: toggle at 236 -> sync(0) at 237 -> sync(1) at 238 -> edge at 239!)
-		while bclk_in_frm /= 236 loop step_bclk; end loop;
-		push_block(21);
-		-- Also push block 22 six frames later at the exact same boundary (bypass case: queue empty, end of block 21)
-		for i in 1 to 12 * 256 loop step_bclk; end loop;
-		push_block(22);
-		for i in 1 to 14 * 256 loop step_bclk; end loop;
+		-- Tests 2 and 3: sweep the arrival phase o of the colliding push across the frame, so one trial lands on the
+		-- exact cycle cap_pos = last_pos - 16 whatever the capture latency. Each trial restarts the DUT. Every trial must
+		-- play whole blocks bit-exact and give one of two outcomes, "early" for every o up to the collision cycle and
+		-- "late" after it (both must occur, so the sweep covers the collision):
+		--   2) A queued from idle; B arrives as A pops (push + pop, 1 queued); C 12 frames after B, which on the
+		--      collision cycle is exactly as the last frame of B ends with nothing queued (bypass).
+		--      early: A B C, no gap.  late: A B, one zero frame (two once B has ended: idle restart hold), C.
+		--   3) A B C in one frame (queue full: A dropped); D arrives as B pops (push + pop, 2 queued).
+		--      early (D before the pop: queue full again, B dropped): C D.  late (on or after the pop): B C D.
+		for scen in 2 to 3 loop
+			seen_late := false;
+			n_early := 0;
+			for o in 192 to 255 loop
+				rst <= '1';
+				rx_blk_tgl <= '0';								-- the block source restarts with the DUT
+				for i in 1 to 10 loop step_bclk; end loop;
+				rst <= '0';
+				for i in 1 to 2 * 256 loop step_bclk; end loop;
+				cap_cnt <= 0;
+				while bclk_in_frm /= 100 loop step_bclk; end loop;
+				push_block(20);
+				if scen = 3 then
+					for i in 1 to 10 loop step_bclk; end loop;
+					push_block(21);
+					for i in 1 to 10 loop step_bclk; end loop;
+					push_block(22);
+				end if;
+				for i in 1 to 256 loop step_bclk; end loop;
+				while bclk_in_frm /= o loop step_bclk; end loop;
+				if scen = 2 then push_block(21); else push_block(23); end if;
+				if scen = 2 then
+					for i in 1 to 12 * 256 loop step_bclk; end loop;
+					push_block(22);
+				end if;
+				for i in 1 to 20 * 256 loop step_bclk; end loop;
 
-		started := false; exp_blk := 20; exp_frm := 0; got_blks := 0; gaps_after_start := 0;
-		for i in 0 to cap_cnt - 1 loop
-			if cap_ch0(i) /= x"000000" then
-				started := true;
-				if cap_ch0(i) /= mk_sample(exp_blk, exp_frm, 0) then
-					errors := errors + 1;
-					if errors <= 10 then
-						say("FAIL detail (collision): frame " & integer'image(i) &
-							" got blk=" & integer'image(to_integer(unsigned(cap_ch0(i)(19 downto 12)))) &
-							" frm=" & integer'image(to_integer(unsigned(cap_ch0(i)(11 downto 8)))) &
-							" exp blk=" & integer'image(exp_blk) & " frm=" & integer'image(exp_frm));
+				-- played blocks in order, with the zero frames before each
+				nb := 0; exp_frm := 0; pend := 0; bad := false;
+				ids := (others => 0); gp := (others => 0);
+				for i in 0 to cap_cnt - 1 loop
+					if cap_ch0(i) = x"000000" then
+						if exp_frm /= 0 then bad := true; end if;		-- a block cut short
+						if nb > 0 then pend := pend + 1; end if;
+					else
+						if exp_frm = 0 then
+							if nb = 4 then bad := true; else nb := nb + 1; end if;
+							ids(nb) := to_integer(unsigned(cap_ch0(i)(19 downto 12)));
+							gp(nb) := pend;
+							pend := 0;
+						end if;
+						if cap_ch0(i) /= mk_sample(ids(nb), exp_frm, 0) then bad := true; end if;
+						exp_frm := (exp_frm + 1) mod 6;
 					end if;
-				end if;
-				if exp_frm = 5 then
-					exp_frm := 0;
-					exp_blk := exp_blk + 1;
-					got_blks := got_blks + 1;
+				end loop;
+				if exp_frm /= 0 then bad := true; end if;
+				if scen = 2 then
+					early := nb = 3 and ids(1 to 3) = (20, 21, 22) and gp(2) = 0 and gp(3) = 0;
+					late := nb = 3 and ids(1 to 3) = (20, 21, 22) and gp(2) = 0 and (gp(3) = 1 or gp(3) = 2);
 				else
-					exp_frm := exp_frm + 1;
+					early := nb = 2 and ids(1 to 2) = (22, 23) and gp(2) = 0;
+					late := nb = 3 and ids(1 to 3) = (21, 22, 23) and gp(2) = 0 and gp(3) = 0;
 				end if;
-			elsif started and exp_blk <= 22 then
-				gaps_after_start := gaps_after_start + 1;
+				if bad or not (early or late) or (early and seen_late) then
+					errors := errors + 1;
+					say("FAIL detail (test " & integer'image(scen) & ", push at " & integer'image(o) & "): blocks=" &
+						integer'image(nb) & " ids " & integer'image(ids(1)) & " " & integer'image(ids(2)) & " " &
+						integer'image(ids(3)) & " gaps " & integer'image(gp(2)) & " " & integer'image(gp(3)) &
+						" bad=" & boolean'image(bad) & " after late=" & boolean'image(seen_late));
+				end if;
+				if late then seen_late := true; end if;
+				if early then n_early := n_early + 1; end if;
+			end loop;
+			if n_early = 0 or not seen_late then
+				errors := errors + 1;
+				say("FAIL detail (test " & integer'image(scen) & "): the sweep missed the collision cycle (early=" &
+					integer'image(n_early) & ")");
 			end if;
 		end loop;
-		if got_blks /= 3 or gaps_after_start /= 0 then
-			errors := errors + 1;
-			say("FAIL detail (collision): got_blks=" & integer'image(got_blks) & " gaps=" & integer'image(gaps_after_start));
-		end if;
 
 		if errors = 0 then
-			say("PASS tb_tdm_rx_jitter: 12 jittered blocks (+-160 BCLKs across last_pos-16) and exact same-cycle push+pop collision played bit-exact with 0 drops and 0 gaps");
+			say("PASS tb_tdm_rx_jitter: 12 jittered blocks (+-160 BCLKs across last_pos-16) ; push+pop with 1 and 2 queued, bypass and full-queue drop swept over arrival phases 192..255 (collision cycle included), whole blocks bit-exact in order");
 		else
 			say("FAIL tb_tdm_rx_jitter: " & integer'image(errors) & " errors");
 		end if;

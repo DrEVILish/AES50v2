@@ -153,7 +153,6 @@ architecture rtl of aes50_rx_deframer is
 	signal next_row_sample		: unsigned(3 downto 0);
 	signal next_row_bit			: unsigned(5 downto 0);
 	signal chunk_bit			: unsigned(5 downto 0);
-	signal use_pair1			: std_logic;
 	signal bit0_idx				: unsigned(5 downto 0);
 	signal bit1_idx				: unsigned(5 downto 0);
 	signal row_addr				: unsigned(G_AW - 1 downto 0);	-- block_base + 48*row_sample (registered)
@@ -429,13 +428,9 @@ begin
 								row_bit		<= (others => '0');
 								bit_sum		:= to_unsigned(32, 7);
 							end if;
-							if bit_sum >= chunk_len(fs48_i) then
-								next_row_bit <= resize(bit_sum - chunk_len(fs48_i), 6);
-								if fs48_i = '0' and second_half = '1' and frame_assm = '0' then
-									next_row_sample <= to_unsigned(6, 4);
-								else
-									next_row_sample <= to_unsigned(1, 4);
-								end if;
+							if bit_sum >= chunk_len(fs48_i) then		-- only the 44.1k second half (64 >= 64)
+								next_row_bit	<= resize(bit_sum - chunk_len(fs48_i), 6);
+								next_row_sample	<= to_unsigned(6, 4);
 							else
 								next_row_bit	<= resize(bit_sum, 6);
 								next_row_sample	<= (others => '0');
@@ -491,7 +486,6 @@ begin
 									chunk_bit		<= new_chunk_bit;
 									bit0_idx		<= chunk_index(new_chunk_bit, fs48_i);
 									bit1_idx		<= chunk_index(new_chunk_bit + 1, fs48_i);
-									use_pair1		<= '0';
 									if fs48_i = '0' and second_half = '1' and frame_assm = '0' then
 										aux_word_addr <= to_unsigned(C_AUX_WORDS_PER_FRAME, 7);
 									else
@@ -586,7 +580,6 @@ begin
 								chunk_bit		<= row_bit;
 								bit0_idx		<= chunk_index(row_bit, fs48_i);
 								bit1_idx		<= chunk_index(row_bit + 1, fs48_i);
-								use_pair1		<= '0';
 								drain_row_addr	<= row_addr;
 								drain_ch_ofs	<= (others => '0');
 								drain_synced	<= synced;
@@ -821,11 +814,8 @@ begin
 					-- sample pair complete (b0 received): start the two writes
 					if (bit0_idx = 47 or bit1_idx = 47) and upk_synced = '1' then
 						wr_step <= "01";
-						if use_pair1 = '1' then
-							wr_addr <= upk_row_addr + C_AUDIO_CHANNELS + upk_ch_ofs;
-						else
-							wr_addr <= upk_row_addr + upk_ch_ofs;
-						end if;
+						-- a pair never completes in the dibit block where its chunk starts (bit 47 is chunk bit 49 / 52)
+						wr_addr <= upk_row_addr + upk_ch_ofs;
 						ram_data_o	<= new_a;
 						wr_b_data	<= new_b;
 					end if;
@@ -844,7 +834,6 @@ begin
 				-- advance the position inside the sample-pair chunk
 				if resize(chunk_bit, 7) + 2 = chunk_len(fs48_i) then
 					new_chunk_bit	:= (others => '0');
-					use_pair1		<= '1';
 				else
 					new_chunk_bit	:= chunk_bit + 2;
 				end if;
@@ -866,7 +855,6 @@ begin
 					else
 						new_chunk_bit := upk_row_bit;
 					end if;
-					use_pair1 <= '0';
 				end if;
 				chunk_bit	<= new_chunk_bit;
 				bit0_idx	<= chunk_index(new_chunk_bit, fs48_i);

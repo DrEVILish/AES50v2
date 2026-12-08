@@ -1,4 +1,4 @@
--- Regression for header truncation and loss of either half of a 44.1k block (cut in its header or its payload).
+-- Regression for preamble and header truncation and loss of either half of a 44.1k block (cut in its header or its payload).
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
@@ -16,7 +16,7 @@ architecture sim of tb_rx_recovery is
  signal cut_half : integer := -1;
  signal cut_dib : natural := 1000;		-- carrier drops after this dibit: 60 in the header (32..119), 1000 in the payload
  signal half, dib : natural := 0;
- signal ndone, nfmt, nerr : natural := 0;
+ signal ndone, nfmt, nfv, nerr : natural := 0;
 begin
  clk <= not clk after 10 ns;
  u_tx : entity work.aes50_tx_framer
@@ -43,6 +43,7 @@ begin
   prev := txen;
   if done = '1' and ok = '1' then ndone <= ndone + 1; end if;
   if fv = '1' or fb = '1' then nfmt <= nfmt + 1; end if;
+  if fv = '1' then nfv <= nfv + 1; end if;
   if ferr = '1' then nerr <= nerr + 1; end if;
  end if;
  end process;
@@ -52,7 +53,7 @@ begin
   assm <= a; cut_half <= cut; start <= '1'; clocks(1); start <= '0';
   wait until busy = '0'; clocks(100);
  end;
- variable before, formats, errors : natural;
+ variable before, formats, errors, valid_fmts : natural;
  variable octet : std_logic_vector(7 downto 0);
  begin
  clocks(5); rst <= '0'; clocks(5);
@@ -79,9 +80,30 @@ begin
   assert nfmt = formats report "truncated header published format" severity failure;
   assert nerr = errors + 1 report "truncated header not reported" severity failure;
  end loop;
+ -- carrier lost inside the preamble: back to idle, so neither "11" on the idle line (CRS_DV low) nor a burst
+ -- starting with the SFD is a frame start, and the next real frame is received
+ for plen in 1 to 31 loop
+  formats := nfmt; errors := nerr; valid_fmts := nfv;
+  mdv <= '1'; mrd <= "01"; clocks(plen);
+  mdv <= '0'; mrd <= "11"; clocks(5); mrd <= "00"; clocks(100);
+  assert nfmt = formats and nerr = errors report "cut preamble started a frame" severity failure;
+  -- then a burst that starts with the SFD (no preamble) and a whole valid header: not a frame
+  mdv <= '1'; mrd <= "11"; clocks(1);
+  for d in 0 to 87 loop
+   octet := hdr_byte(d / 4, '0', '1');
+   mrd <= octet(2*(d mod 4)+1 downto 2*(d mod 4)); clocks(1);
+  end loop;
+  mdv <= '0'; mrd <= "00"; clocks(100);
+  assert nfv = valid_fmts report "frame without preamble accepted" severity failure;
+ end loop;
+ manual <= false;
+ before := ndone;
+ send('0', -1);
+ send('1', -1);
+ assert ndone = before + 1 report "no block after cut preambles" severity failure;
  report "PASS tb_rx_recovery: both 44.1k halves cut in header or payload, and all header truncation offsets";
  -- Makefile expects an unprefixed PASS line.
- std.textio.write(std.textio.output, string'("PASS tb_rx_recovery: both 44.1k halves cut in header or payload, and all header truncation offsets") & LF);
+ std.textio.write(std.textio.output, string'("PASS tb_rx_recovery: both 44.1k halves cut in header or payload, and all header truncation offsets and preamble cuts") & LF);
  std.env.stop; wait;
  end process;
  process begin wait for 10 ms; assert false report "timeout" severity failure; end process;
