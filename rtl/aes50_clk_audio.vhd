@@ -30,7 +30,9 @@
 --   sync output: 16 clocks per 64*fs period, high for 8 clocks; every 2048
 --   samples one short (6/16) and one long (10/16) pulse mark the ASSM.
 --   sys_mode "10" (TDM slave): the ASSM is aligned to the rising WCLK edge
---   (re-aligned on the first 1023 WCLK edges after reset).
+--   (re-aligned on the first G_WCLK_ALIGN WCLK edges after reset, and again
+--   whenever a WCLK edge lands more than one 64*fs period off; no ASSM and
+--   wclk_aligned_o = '0' while re-aligning).
 --   assm_*_tgl_o toggle once per ASSM (self generated / received).
 
 library ieee;
@@ -46,7 +48,8 @@ entity aes50_clk_audio is
 		G_ASSM_INIT			: natural := 2;
 		-- When true, require an adjacent AES50-2011 short/long ASSM pulse pair (polarity-agnostic: 6/16->10/16
 		-- or inverted 10/16->6/16) to trigger assm_remote_tgl_o; default false also accepts a single long pulse.
-		G_STRICT_ASSM_PAIR	: boolean := false
+		G_STRICT_ASSM_PAIR	: boolean := false;
+		G_WCLK_ALIGN		: natural range 1 to 1023 := 1023	-- sys_mode "10": WCLK edges per (re-)alignment
 	);
 	port (
 		clk_i				: in  std_logic;		-- 1024 * fs from the PLL
@@ -61,6 +64,7 @@ entity aes50_clk_audio is
 		assm_remote_tgl_o	: out std_logic;
 
 		wclk_readback_i		: in  std_logic;
+		wclk_aligned_o		: out std_logic;		-- '0' while sys_mode "10" (re-)aligns to WCLK (no ASSM then)
 		mclk_o				: out std_logic;		-- 256 * fs
 		bclk_o				: out std_logic;
 		wclk_o				: out std_logic
@@ -114,7 +118,8 @@ begin
 			prev_high_cnt		<= (others => '0');
 			prev_valid			<= '0';
 			wclk_edge_seen		<= '0';
-			wclk_align_left		<= to_unsigned(1023, 10);
+			wclk_align_left		<= to_unsigned(G_WCLK_ALIGN, 10);
+			wclk_aligned_o		<= '0';
 			aes_clk_gen_o		<= '0';
 			wclk_phase			<= (others => '0');
 			mclk_o				<= '0';
@@ -174,12 +179,24 @@ begin
 			-- once per 64*fs period: count periods, align to WCLK in TDM slave mode
 			if sync_phase = 15 then
 				wclk_edge_seen <= '0';
+				if sys_mode_i(1) = '0' or wclk_align_left = 0 then
+					wclk_aligned_o <= '1';
+				else
+					wclk_aligned_o <= '0';
+				end if;
 				if sys_mode_i(1) = '1' and wclk_align_left /= 0 and
 				   (wclk_edge_seen = '1' or wclk_samples(2 downto 1) = "01") then
 					-- the edge is seen 3..18 clocks late: count 3 periods ahead so the ASSM falls before the frame
 					-- start as in master mode, not into the next frame
 					sync_period_cnt	<= to_unsigned(3, 17);
 					wclk_align_left	<= wclk_align_left - 1;
+				elsif sys_mode_i(1) = '1' and (wclk_edge_seen = '1' or wclk_samples(2 downto 1) = "01") and
+					  (sync_period_cnt(5 downto 0) < 1 or sync_period_cnt(5 downto 0) > 3) then
+					-- aligned, but the edge is more than one period off the expected 2 (WCLK master restarted or
+					-- the PLL relocked at a new phase): align again
+					sync_period_cnt	<= to_unsigned(3, 17);
+					wclk_align_left	<= to_unsigned(G_WCLK_ALIGN - 1, 10);
+					wclk_aligned_o	<= '0';
 				else
 					if sync_period_cnt = G_ASSM_SAMPLES * 64 - 1 then
 						sync_period_cnt <= (others => '0');

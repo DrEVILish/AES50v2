@@ -2,6 +2,9 @@
 -- tb_par_loop's (master A <-> slave B, 48k then 96k), but A's aux producer writes the last word (43) of every page
 -- exactly on the clk50 cycle where the next block starts. That page must still go with the starting block and the
 -- next request must be filled from word 0: B must receive consecutive aux words and every period bit-exact.
+-- RX side: A's aux reader keeps the last word of every block and reads it on the clk50 cycle where the next good
+-- block reloads the read pointer. It must get that last word and then the whole next block: A's aux words stay
+-- consecutive.
 -- License: GPL-3.0-or-later
 library ieee;
 use ieee.std_logic_1164.all;
@@ -61,6 +64,10 @@ architecture sim of tb_par_auxedge is
 	-- consecutive good periods / aux blocks seen by A (from B) and by B (from A)
 	type nat2_t is array (0 to 1) of natural;
 	signal runs, aruns		: nat2_t := (0, 0);
+	signal rhold		: std_logic_vector(0 to 1) := "00";	-- A's reader waits with the last word of a block
+	signal redges		: nat2_t := (0, 0);						-- reads on the block-reload clock (element 0)
+	signal a_blk_done	: std_logic;
+	signal rd_a			: std_logic;
 	alias run_a	: natural is runs(0);
 	alias run_b	: natural is runs(1);
 	alias arun_a : natural is aruns(0);
@@ -91,7 +98,7 @@ begin
 				  sample_tick_o => A.tick, par_in_we_i => pwe(0), par_in_ch_i => pch(0), par_in_sample_i => ps(0),
 				  par_out_valid_o => A.ov, par_out_ch_o => A.och, par_out_phase_o => A.oph, par_out_sample_o => A.os,
 				  aux_tx_req_o => A.areq, aux_tx_we_i => a_we, aux_tx_data_i => a_data,
-				  aux_rx_count_o => A.acnt, aux_rx_rd_i => prd(0), aux_rx_first_o => A.arf, aux_rx_data_o => A.ard,
+				  aux_rx_count_o => A.acnt, aux_rx_rd_i => rd_a, aux_rx_first_o => A.arf, aux_rx_data_o => A.ard,
 				  aes_ok_o => A.ok, rx_ok_o => A.rxok, tx_started_o => A.txst, tx_frame_o => open, rx_frame_ok_o => open,
 				  rx_frame_err_o => open, rx_block_o => open, rx_block_drop_o => open, rx_assm_o => open,
 				  fmt_valid_o => open, fmt_bad_o => open, fmt_o => open);
@@ -115,6 +122,13 @@ begin
 
 	-- A's last aux word of a page: driven between clock edges so that core A samples it on the clock where its
 	-- block start fires (frame_start with the last period of the block, TX running, framer idle)
+	rx_edge : block
+		alias bd is <<signal .tb_par_auxedge.u_a.blk_done : std_logic>>;
+	begin
+		a_blk_done <= bd;
+	end block;
+	rd_a <= prd(0) or (rhold(0) and a_blk_done);
+
 	edge_w : block
 		alias sq	is <<signal .tb_par_auxedge.u_a.sq_sync : std_logic_vector(2 downto 0)>>;
 		alias fib	is <<signal .tb_par_auxedge.u_a.tx_frame_in_block : unsigned(2 downto 0)>>;
@@ -185,7 +199,17 @@ begin
 				if side = 0 then cnt := A.acnt; else cnt := B.acnt; end if;
 				prd(side) <= '0'; rv(side) <= '0';
 				case ph is
-					when 0 => if cnt /= 0 then prd(side) <= '1'; ph := 1; end if;
+					when 0 =>
+						if side = 0 and cnt = 1 then
+							-- the last word: read it (rd_a) on the cycle where the next block arrives
+							if rhold(side) = '1' and a_blk_done = '1' then
+								rhold(side) <= '0'; ph := 2; redges(side) <= redges(side) + 1;
+							else
+								rhold(side) <= '1';
+							end if;
+						elsif cnt /= 0 then
+							prd(side) <= '1'; ph := 1;
+						end if;
 					when 1 => ph := 2;
 					when 2 =>
 						rv(side) <= '1';
@@ -270,12 +294,16 @@ begin
 		rst_a <= '1'; rst_b <= '1'; wait for 10 us; fs96 <= '1'; wait for 10 us; rst_a <= '0'; rst_b <= '0';
 		wait for 1 ms;
 		await("96k", 20 ms);
+		if redges(0) < 20 then
+			errors := errors + 1;
+			say("FAIL detail: only " & integer'image(redges(0)) & " RX aux reads landed on the block-reload clock");
+		end if;
 		if edges < 20 then
 			errors := errors + 1;
 			say("FAIL detail: only " & integer'image(edges) & " last words landed on the block-start clock");
 		end if;
 		if errors = 0 then
-			say("PASS tb_par_auxedge: " & integer'image(edges) & " aux pages completed on the block-start clock itself, at 48k and 96k: every page sent with that block, aux words consecutive both ways, audio bit-exact");
+			say("PASS tb_par_auxedge: " & integer'image(edges) & " aux pages completed on the block-start clock itself, at 48k and 96k: every page sent with that block; " & integer'image(redges(0)) & " RX aux reads on the block-reload clock; aux words consecutive both ways, audio bit-exact");
 		else
 			say("FAIL tb_par_auxedge: " & integer'image(errors) & " errors");
 		end if;

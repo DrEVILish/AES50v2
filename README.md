@@ -62,6 +62,7 @@ flowchart LR
 |---|---|
 | `aes50_top.vhd` | top level: same ports as v1 without `clk100_i` (thin wrapper around `aes50_core`) |
 | `aes50_core.vhd` | the core: resets, clock domain crossings, wiring of the modules |
+| `aes50_par_core.vhd` | second top level: AES50 master/slave (48k/96k) with a parallel sample and aux interface on `clk50_i` instead of TDM/I2S and UART |
 | `aes50_pkg.vhd` | header, block/LC mapping, bit layout, CRC32 |
 | `aes50_dpram.vhd` | simple dual-port RAM (inference template) |
 | `aes50_fifo.vhd` | FIFO (UART input and output buffers) |
@@ -97,8 +98,8 @@ The defaults give the same feature set of v1.
 | -------------------------- | -------- | ------------------------------ | --------------------------------------- |
 | **clk50_i**                | in       | `std_logic`                    | 50 MHz clock (RMII reference); clocks the whole Ethernet side |
 | **rst_i**                  | in       | `std_logic`                    | Reset (active high). May be asynchronous, it is synchronized internally |
-| **fs_mode_i**              | in       | `std_logic_vector(1 downto 0)` | Sample-Rate Select<br><ul><li>00 → 44.1 kHz</li><li>01 → 48 kHz</li><li>10 → n.a.</li><li>11 → n.a.</li></ul>|
-| **sys_mode_i**             | in       | `std_logic_vector(1 downto 0)` | System-Mode Select<br><ul><li>00 → AES50 Slave & I2S/TDM Master</li><li>01 → AES50 Master & I2S/TDM Master</li><li>10 → AES50 Master & I2S/TDM Slave</li><li>11 → n.a.</li></ul>|
+| **fs_mode_i**              | in       | `std_logic_vector(1 downto 0)` | Sample-Rate Select<br><ul><li>00 → 44.1 kHz</li><li>01 → 48 kHz</li><li>10 → n.a.</li><li>11 → n.a.</li></ul>A change while running resets the receiver; after a switch to 44.1 kHz it plays again from the next ASSM|
+| **sys_mode_i**             | in       | `std_logic_vector(1 downto 0)` | System-Mode Select<br><ul><li>00 → AES50 Slave & I2S/TDM Master</li><li>01 → AES50 Master & I2S/TDM Master</li><li>10 → AES50 Master & I2S/TDM Slave</li><li>11 → n.a.</li></ul>In mode 10 the ASSM is aligned to the external WCLK over the first 1023 WCLK edges after reset, and again (sending stops meanwhile) whenever a WCLK edge comes more than one 64·fs period off, e.g. after the TDM master restarts|
 | **tdm8_i2s_mode_i**        | in       | `std_logic`                    | Interface Select<br><ul><li>0 → 48x48 TDM8 (Support for Aux-over-TDM)</li><li>1 → 2x2 I2S (only Aux-over-UART)</li></ul>|
 | **aux_tx_tdm_uart_select_i**| in       | `std_logic`                   | Aux-Data-Mode <br><ul><li>0 → Aux-over-TDM</li><li>1 → Aux-over-UART</li></ul>|
 | **rmii_crs_dv_i**          | in       | `std_logic`                    | RMII Data Valid Receive from PHY        |
@@ -224,7 +225,7 @@ The receiver works the same way in reverse. Its only buffer is a small LC contex
 The Ethernet frame containing the "2048x ASSM-marker" in the header must be tightly aligned with the modulated clock pulses on the LVDS signaling.
 - **v1** waited for the clock pulse modulation and then started a timer (the `first_transmit_start_counter_*` values) to start the TX FIFO at the right time.
 - **v2** does this sample-exact in the TDM interface.
-  - After the transmitter is enabled, the first sample block starts N frames before the next ASSM event (N = 6 at 48k, 11 at 44k1). The block with the ASSM flag therefore ends exactly at the ASSM.
+  - After the transmitter is enabled, the next ASSM event anchors a block grid of N frames (N = 6 at 48k, 11 at 44k1) such that the block with the ASSM flag ends exactly at an ASSM. The first block starts on the next boundary of that grid, so sending starts within N frames of the anchoring ASSM. When the transmitter is disabled (clock health lost, or a TDM-slave WCLK re-alignment), the grid is anchored again.
   - From then on, every N frames form one block. Every 1024th frame (48k) or every 2048th block (44k1, two frames per block) carries the ASSM flag.
   - This is independent of clock frequencies, so the timer values are no longer needed.
 

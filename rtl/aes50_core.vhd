@@ -211,6 +211,8 @@ architecture rtl of aes50_core is
 	signal mdix				: std_logic;
 	signal is_master		: std_logic;
 	signal audio_clock_ok	: std_logic;
+	signal wclk_aligned		: std_logic;		-- clk_1024xfs domain: '0' while TDM slave (re-)aligns to WCLK
+	signal serdes_tx_en		: std_logic;		-- asynchronous level, synchronized by the serdes
 	signal rx_ok			: std_logic;
 	signal clk625			: std_logic;
 	signal aes_clk_in		: std_logic;
@@ -406,10 +408,12 @@ begin
 			sys_mode_i => sys_mode_i, i2s_i => i2s_mode,
 			aes_clk_in_i => aes_clk_in, aes_clk_gen_o => aes_clk_gen,
 			assm_self_tgl_o => assm_self_tgl, assm_remote_tgl_o => assm_remote_tgl,
-			wclk_readback_i => wclk_readback_i,
+			wclk_readback_i => wclk_readback_i, wclk_aligned_o => wclk_aligned,
 			mclk_o => mclk_int, bclk_o => bclk_o, wclk_o => wclk_o);
 
 	mclk_o <= mclk_int;
+	-- both are register outputs; a WCLK re-alignment drops TX so the serdes re-anchors its grid to the new ASSM
+	serdes_tx_en <= audio_clock_ok and wclk_aligned;
 	-- AES slave: the blocks are aligned to the received ASSM, otherwise to our own
 	assm_tgl <= assm_remote_tgl when sys_mode_i = "00" else assm_self_tgl;
 
@@ -433,7 +437,7 @@ begin
 			tx_aux_we_o => tdm_aux_we, tx_aux_addr_o => tdm_aux_waddr, tx_aux_data_o => tdm_aux_wdata,
 			rx_ram_addr_o => rxr_raddr, rx_ram_data_i => rxr_rdata,
 			rx_aux_addr_o => rxa_raddr, rx_aux_data_i => rxa_rdata,
-			tx_en_i => audio_clock_ok, assm_tgl_i => assm_tgl,
+			tx_en_i => serdes_tx_en, assm_tgl_i => assm_tgl,
 			tx_blk_tgl_o => tx_blk_tgl, tx_base_o => tx_base, tx_assm_o => tx_assm,
 			tx_aux_tgl_o => tdm_aux_tgl, tx_aux_page_o => tdm_aux_page,
 			rx_blk_tgl_i => rx_blk_tgl, rx_base_i => rx_base_hold, rx_page_i => rx_page_hold);

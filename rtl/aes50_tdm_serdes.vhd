@@ -49,9 +49,10 @@
 --           data arrives two clocks later and is loaded at 24..30
 --
 -- Blocks: N = 6 (48k) or 11 (44.1k) consecutive frames form one AES50 sample
--- block.  After tx_en_i is set, the first block starts N + G_TX_LEAD_ADJ
--- frames before the frame that follows the next ASSM event, so that the block
--- with the ASSM flag ends at the ASSM (G_TX_LEAD_ADJ = 0).  Every completed
+-- block.  After tx_en_i is set, the next ASSM event anchors a grid of
+-- N-frame blocks whose ASSM-flagged block ends at the ASSM (G_TX_LEAD_ADJ = 0;
+-- each unit moves it one frame earlier); the first block starts on the next
+-- boundary of that grid.  tx_en_i = '0' stops TX and drops the anchor.  Every completed
 -- block toggles tx_blk_tgl_o (tx_base_o / tx_assm_o stay valid until the
 -- next toggle).
 -- Received blocks (rx_blk_tgl_i, rx_base_i, rx_page_i) are queued (2-entry

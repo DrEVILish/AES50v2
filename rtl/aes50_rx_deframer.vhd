@@ -59,8 +59,8 @@ entity aes50_rx_deframer is
 		clk_i			: in  std_logic;		-- 50 MHz RMII clock
 		rst_i			: in  std_logic;
 
-		fs48_i			: in  std_logic;		-- '1' 48k, '0' 44.1k (static)
-		fs96_i			: in  std_logic := '0';	-- '1' (with fs48_i = '1') 96k: the 48k frame, format 0x56
+		fs48_i			: in  std_logic;		-- '1' 48k, '0' 44.1k; a change resets the receiver
+		fs96_i			: in  std_logic := '0';	-- '1' (with fs48_i = '1') 96k: the 48k frame, format 0x56; ditto
 
 		rmii_crs_dv_i	: in  std_logic;
 		rmii_rxd_i		: in  std_logic_vector(1 downto 0);
@@ -138,6 +138,7 @@ architecture rtl of aes50_rx_deframer is
 	-- block bookkeeping
 	signal synced				: std_logic;				-- an ASSM frame has been seen
 	signal second_half			: std_logic;				-- 44.1k: second frame of the block
+	signal fs_q					: std_logic_vector(1 downto 0);	-- fs96_i & fs48_i one clock ago
 	signal block_base			: unsigned(G_AW - 1 downto 0);	-- RAM address of the block being received
 	signal aux_page				: std_logic;				-- aux RAM page of the block being received
 	signal block_ok				: std_logic;
@@ -979,7 +980,10 @@ begin
 
 			row_addr <= block_base + mul48(row_sample, G_AW);
 
-			if rst_i = '1' then
+			-- A rate change resets the receiver: the 44.1k two-frame phase and any frame or drain in flight were
+			-- decoded with the old layout.
+			fs_q <= fs96_i & fs48_i;
+			if rst_i = '1' or fs_q /= (fs96_i & fs48_i) then
 				rx_dv_prev			<= '0';
 				err_pending			<= '0';
 				wr_bank				<= '0';

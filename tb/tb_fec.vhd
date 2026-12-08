@@ -307,8 +307,15 @@ begin
 		end if;
 		check_payload(9, '0', "44.1k 32-bit burst FEC");
 
+		-- 10. 44.1 kHz: double-bit error in the FIRST half (known only ~420 clocks after that frame): no good block
+		u0 := n_uncorr; b0 := n_blk_ok;
+		send_block(10, '0', x"42", pay_dib(4, 2, 6), pay_dib(4, 2, 6), "01", pay_dib(4, 9, 6), pay_dib(4, 9, 6), "01", 0);
+		if n_uncorr /= u0 + 1 or n_blk_ok /= b0 or last_ok /= '0' then
+			errors := errors + 1; say("FAIL detail: 44.1k uncorrectable first half gave a good block");
+		end if;
+
 		if errors = 0 then
-			say("PASS tb_fec: AES50-2011 SECDED FEC corrects 1-bit, 32-bit burst, aux, and parity errors at 48k/44.1k, rejects double-bit errors and bad headers");
+			say("PASS tb_fec: AES50-2011 SECDED FEC corrects 1-bit, 32-bit burst, aux, and parity errors at 48k/44.1k, rejects double-bit errors (also in a 44.1k first half) and bad headers");
 		else
 			say("FAIL tb_fec: " & integer'image(errors) & " errors");
 		end if;

@@ -8,7 +8,8 @@
 -- Every frame goes to two deframers at once: G_FEC_ENABLE false and true. With FEC, a full frame with one bad payload
 -- bit is repaired (bit-exact, frame_fec_corr_o); a short frame with a bad checksum is never repaired (its row 10 has
 -- the checksum where the global parity should be), neither is a full frame cut before its checksum. A runt frame
--- 60 clocks after a full frame (inside the FEC row-10 drain) must not spoil that full frame's block.
+-- 60 clocks after a full frame (inside the FEC row-10 drain) must not spoil that full frame's block, nor may a frame
+-- there whose header passes and whose carrier drops 72 clocks into payload row 0.
 -- aes50_par_core gets the same frames: once its receiver is out of reset (PHY reset, RX activity), its
 -- rx_frame_short_o must count exactly the short frames the deframer without FEC counts in that time.
 -- License: GPL-3.0-or-later
@@ -23,11 +24,11 @@ end entity;
 architecture sim of tb_rx_v1short is
 	-- what each block is sent as
 	type kind_t is (FULL, SHORT, FULL_TOGGLE, SHORT_TOGGLE, FULL_BAD, SHORT_BAD, SHORT_EXTRA, SHORT_EXTRA_TOGGLE,
-					SHORT_ROW10_2BIT, FULL_CUT, FULL_THEN_RUNT);
+					SHORT_ROW10_2BIT, FULL_CUT, FULL_THEN_RUNT, FULL_THEN_ROW0CUT);
 	type plan_t is array (natural range <>) of kind_t;
 	constant PLAN : plan_t := (FULL, SHORT, SHORT, SHORT, FULL, FULL_TOGGLE, SHORT_TOGGLE, SHORT_BAD, FULL_BAD,
 							   SHORT, SHORT_TOGGLE, FULL, SHORT, FULL_TOGGLE, SHORT, SHORT_EXTRA, SHORT_EXTRA_TOGGLE, SHORT,
-							   SHORT_ROW10_2BIT, SHORT, FULL_CUT, FULL, FULL_THEN_RUNT, SHORT_BAD, SHORT);
+							   SHORT_ROW10_2BIT, SHORT, FULL_CUT, FULL, FULL_THEN_RUNT, FULL_THEN_ROW0CUT, SHORT_BAD, SHORT);
 	signal clk			: std_logic := '0';
 	signal rst			: std_logic := '1';
 	signal start, assm	: std_logic := '0';
@@ -239,6 +240,16 @@ begin
 				for i in 0 to 39 loop wait until rising_edge(clk); dv <= '1'; rd <= "10"; end loop;
 				wait until rising_edge(clk); dv <= '0'; rd <= "00";
 				for i in 1 to 400 loop wait until rising_edge(clk); end loop;
+			elsif k = FULL_THEN_ROW0CUT then
+				-- 60 clocks later the same frame again, cut after its header and 72 clocks (18 bytes) of row 0
+				for i in 1 to 60 loop wait until rising_edge(clk); end loop;
+				for i in 0 to 31 loop wait until rising_edge(clk); dv <= '1'; rd <= cap(i); end loop;
+				for i in 0 to 39 loop
+					b8 := by(i);
+					for j in 0 to 3 loop wait until rising_edge(clk); dv <= '1'; rd <= b8(2 * j + 1 downto 2 * j); end loop;
+				end loop;
+				wait until rising_edge(clk); dv <= '0'; rd <= "00";
+				for i in 1 to 500 loop wait until rising_edge(clk); end loop;
 			else
 				for i in 1 to 500 loop wait until rising_edge(clk); end loop;
 			end if;
@@ -297,7 +308,7 @@ begin
 		end if;
 		say("tb_rx_v1short: aes50_par_core rx_frame_short_o: " & integer'image(n_par) & " of " & integer'image(n_ref) & " short frames while its receiver ran");
 		if errors = 0 then
-			say("PASS tb_rx_v1short: without and with FEC: full and v1-style short frames (1430 bytes) accepted bit-exact, also with CRS_DV toggling at the frame end; corrupted short frames (also two bits in row 10) and a full frame cut before its checksum rejected, never FEC-repaired; a one-bit full frame repaired with FEC; a runt in the FEC drain harmless; short frames counted, also on aes50_par_core rx_frame_short_o");
+			say("PASS tb_rx_v1short: without and with FEC: full and v1-style short frames (1430 bytes) accepted bit-exact, also with CRS_DV toggling at the frame end; corrupted short frames (also two bits in row 10) and a full frame cut before its checksum rejected, never FEC-repaired; a one-bit full frame repaired with FEC; a runt or a frame cut in row 0 inside the FEC drain harmless; short frames counted, also on aes50_par_core rx_frame_short_o");
 		else
 			say("FAIL tb_rx_v1short: " & integer'image(errors) & " errors");
 		end if;

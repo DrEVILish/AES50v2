@@ -11,6 +11,12 @@
 -- of each event (5 ms for the far-end reset).
 -- aux_rx_gap_o: a block whose aux words do not follow the last received ones must carry it (unless the sender's idle
 -- pattern is on either side of the jump); every event's relink must show one or two such blocks (not more: the flag is not stuck on).
+-- par_out_phase_o: '0' at 48k; at 96k it alternates between consecutive periods.
+-- ASSM: every frame with the ASSM flag (header octet 17 = 0x11; one per 1024 blocks, so here one per relink) must sit
+-- on an ASSM (the long sync pulse that A, the
+-- master, drives on l1): A's flagged frame starts at most 5 us before the pulse ends; B (slave) anchors on the
+-- received ASSM, its flagged frame starts at most 5 us before and at most 26 us (one 48k period + margin) after it.
+-- Neither side may transmit while the cable is cut (no healthy sync clocks).
 -- License: GPL-3.0-or-later
 library ieee;
 use ieee.std_logic_1164.all;
@@ -69,6 +75,12 @@ architecture sim of tb_par_loop is
 	alias run_b	: natural is runs(1);
 	alias arun_a : natural is aruns(0);
 	alias arun_b : natural is aruns(1);
+	signal t_long		: time := 0 ns;			-- end of the last long (ASSM) pulse on l1
+	signal n_long		: natural := 0;
+	type time2_t is array (0 to 1) of time;
+	signal t_flag		: time2_t := (0 ns, 0 ns);	-- SFD of the last ASSM-flagged frame per side
+	signal n_flag		: nat2_t := (0, 0);
+	signal n_aok, n_abad : nat2_t := (0, 0);		-- flagged frames on / off an ASSM
 
 	procedure say(s : string) is
 		variable l : line;
@@ -168,12 +180,67 @@ begin
 		end process;
 	end generate;
 
+	-- ASSM: long pulses (> 9.5 of 16 PLL clocks high) on l1, the master's sync line
+	process (l1)
+		variable tr : time := 0 ns;
+	begin
+		if rising_edge(l1) then
+			tr := now;
+		elsif falling_edge(l1) and now - tr > 9.5 * 20.345 ns then
+			t_long <= now;
+			n_long <= n_long + 1;
+		end if;
+	end process;
+	-- ASSM-flagged frames on each side's RMII TX (header octet 17 after the SFD)
+	gen_flag : for side in 0 to 1 generate
+		process (clk)
+			variable n		: natural := 0;
+			variable o		: std_logic_vector(7 downto 0);
+			variable insfd	: boolean := false;
+			variable t0		: time;
+			variable en		: std_logic;
+			variable d		: std_logic_vector(1 downto 0);
+		begin
+			if rising_edge(clk) then
+				if side = 0 then en := A.txen; d := A.txd; else en := B.txen; d := B.txd; end if;
+				if en = '0' then
+					n := 0; insfd := false;
+				elsif not insfd then
+					if d = "11" then insfd := true; n := 0; t0 := now; end if;
+				else
+					o(2 * (n mod 4) + 1 downto 2 * (n mod 4)) := d;
+					n := n + 1;
+					if n = 18 * 4 and o = x"11" then
+						t_flag(side) <= t0;
+						n_flag(side) <= n_flag(side) + 1;
+					end if;
+				end if;
+			end if;
+		end process;
+		-- match: the pulse ends at most 5 us after the frame starts, or (B) ended at most 26 us before it (the flag is
+		-- seen 1.4 us after the SFD, so a pulse just after the SFD may already be in t_long)
+		process
+			constant T_POST	: time := 1 us + side * 25 us;
+			variable pend	: boolean := false;
+		begin
+			wait on n_flag(side), n_long;
+			if n_flag(side)'event then
+				if pend then n_abad(side) <= n_abad(side) + 1; end if;		-- the previous one found no pulse
+				pend := not (t_long > 0 ns and t_long >= t_flag(side) - T_POST);
+				if not pend then n_aok(side) <= n_aok(side) + 1; end if;
+			elsif pend then
+				if now - t_flag(side) <= 5 us then n_aok(side) <= n_aok(side) + 1; else n_abad(side) <= n_abad(side) + 1; end if;
+				pend := false;
+			end if;
+		end process;
+	end generate;
+
 	-- checkers: side 0 checks what A receives (from B, marker '1'), side 1 what B receives
 	gen_chk : for side in 0 to 1 generate
 		process (clk)
 			variable v, arv, arf : std_logic;
 			variable och	: std_logic_vector(5 downto 0);
-			variable oph	: std_logic;
+			variable oph, last_oph, cur_oph : std_logic := '0';
 			variable os		: std_logic_vector(23 downto 0);
 			variable ard	: std_logic_vector(15 downto 0);
 			variable k, last_k, cnt, n, wch : natural := 0;
@@ -195,11 +262,20 @@ begin
 					if wch = 0 then
 						-- a new period: was the previous one complete, good and the successor of the one before?
 						if cnt = n and okp and k = (last_k + 1) mod 2 ** 17 then run := run + 1; else run := 0; end if;
+						-- phase: '0' at 48k, at 96k the other one than the previous period's if this one follows it
+						if fs96 = '1' and to_integer(unsigned(os(22 downto 6))) = (k + 1) mod 2 ** 17 then
+							cur_oph := not last_oph;
+						elsif fs96 = '1' then
+							cur_oph := oph;
+						else
+							cur_oph := '0';
+						end if;
+						last_oph := oph;
 						last_k := k; cnt := 0; okp := true;
 						k := to_integer(unsigned(os(22 downto 6)));
 					end if;
 					if os(23) /= std_logic(to_unsigned(1 - side, 1)(0)) or to_integer(unsigned(os(5 downto 0))) /= wch or
-					   to_integer(unsigned(os(22 downto 6))) /= k or wch /= cnt then
+					   to_integer(unsigned(os(22 downto 6))) /= k or wch /= cnt or oph /= cur_oph then
 						okp := false;
 					end if;
 					cnt := cnt + 1;
@@ -263,7 +339,16 @@ begin
 		wait for 100 ns;
 		rst_a <= '0'; rst_b <= '0';
 		await("48k start", 2500 us, 20 ms);
-		cut <= '1'; wait for 3 ms; cut <= '0';
+		cut <= '1'; wait for 1 ms;
+		for i in 1 to 100 loop
+			wait for 20 us;
+			if A.txen = '1' or B.txen = '1' then
+				errors := errors + 1;
+				say("FAIL detail: a side transmits 1..3 ms into the cable cut");
+				exit;
+			end if;
+		end loop;
+		cut <= '0';
 		await("48k cable cut 3 ms", 2500 us, 20 ms);
 		rst_b <= '1'; wait for 10 us; rst_b <= '0';
 		await("48k far-end reset", 5 ms, 20 ms);
@@ -273,8 +358,16 @@ begin
 			errors := errors + 1;
 			say("FAIL detail: aux blocks that jump without aux_rx_gap_o: A " & integer'image(gap_miss(0)) & " B " & integer'image(gap_miss(1)));
 		end if;
+		for side in 0 to 1 loop
+			say("tb_par_loop: side " & integer'image(side) & ": " & integer'image(n_aok(side)) & " ASSM-flagged frames on the ASSM, " &
+				integer'image(n_abad(side)) & " off it (" & integer'image(n_long) & " ASSM pulses)");
+			if n_abad(side) /= 0 or n_aok(side) < 4 then
+				errors := errors + 1;
+				say("FAIL detail: side " & integer'image(side) & ": want >= 4 ASSM-flagged frames (one per relink), all on the ASSM");
+			end if;
+		end loop;
 		if errors = 0 then
-			say("PASS tb_par_loop: master <-> slave over the parallel interface, 48k (48 ch) and 96k (24 ch): every period bit-exact and in order both ways, aux words both ways; back after a 3 ms cable cut, a far-end reset and a rate switch, two periods within the scaled deadlines; aux_rx_gap_o marks every aux jump");
+			say("PASS tb_par_loop: master <-> slave over the parallel interface, 48k (48 ch) and 96k (24 ch): every period bit-exact and in order both ways, aux words both ways, 96k phase bit alternating; back after a 3 ms cable cut (no TX during it), a far-end reset and a rate switch, two periods within the scaled deadlines; aux_rx_gap_o marks every aux jump; every ASSM-flagged frame on the ASSM on both sides");
 		else
 			say("FAIL tb_par_loop: " & integer'image(errors) & " errors");
 		end if;

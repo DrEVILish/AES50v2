@@ -20,8 +20,9 @@
 -- Audio from AES50: every good received block is streamed out one word per
 -- clock right after its frame ended: 6 frame periods x 48 words, slot w of
 -- period s as par_out_ch_o = w (48k), or w mod 24 with par_out_phase_o = 1
--- for w >= 24 (96k). Blocks whose frame failed the FCS or was cut short are
--- dropped (rx_block_drop_o), so no corrupted audio is played.
+-- for w >= 24 (96k). No corrupted audio is played: a block whose frame failed
+-- the FCS is dropped (rx_block_drop_o); a frame cut short gives no block at all,
+-- only rx_frame_err_o.
 -- Aux towards AES50: aux_tx_req_o asks for the next 44 words; the producer
 -- writes them in order with aux_tx_we_i (any time before the next block).
 -- A filled page is sent with the next block, an empty one as idle pattern.
@@ -61,7 +62,7 @@ entity aes50_par_core is
 		clk50_i					: in  std_logic;
 		rst_i					: in  std_logic;		-- asynchronous
 		fs96_i					: in  std_logic;		-- '0' 48 kHz, '1' 96 kHz
-		sys_mode_i				: in  std_logic_vector(1 downto 0);	-- "00" AES50 slave, "01" AES50 master
+		sys_mode_i				: in  std_logic_vector(1 downto 0);	-- "00" AES50 slave, "01" AES50 master (only these)
 
 		rmii_crs_dv_i			: in  std_logic;
 		rmii_rxd_i				: in  std_logic_vector(1 downto 0);
@@ -578,6 +579,8 @@ begin
 	process (clk50_i)
 	begin
 		if rising_edge(clk50_i) then
+			-- sys_mode "10" / "11" (TDM slave) need a TDM port's WCLK, which this core does not have: it would never send
+			assert sys_mode_i(1) /= '1' report "aes50_par_core: sys_mode_i must be ""00"" or ""01""" severity failure;
 			assert aux_tx_we_i /= '1' or fill_busy /= '1' or fill_cnt < G_AUX_WORDS_PER_PAGE report "aes50_par_core: TX aux write index out of page" severity failure;
 			assert is_x(std_logic_vector(framer_aux_addr)) or framer_aux_addr < G_AUX_WORDS_PER_PAGE
 				report "aes50_par_core: TX aux read index out of page" severity failure;

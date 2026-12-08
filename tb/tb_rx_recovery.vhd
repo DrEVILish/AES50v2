@@ -1,4 +1,4 @@
--- Regression for header truncation and loss of either half of a 44.1k block.
+-- Regression for header truncation and loss of either half of a 44.1k block (cut in its header or its payload).
 library ieee;
 use ieee.std_logic_1164.all;
 use ieee.numeric_std.all;
@@ -14,6 +14,7 @@ architecture sim of tb_rx_recovery is
  signal mdv : std_logic := '0';
  signal mrd : std_logic_vector(1 downto 0) := "00";
  signal cut_half : integer := -1;
+ signal cut_dib : natural := 1000;		-- carrier drops after this dibit: 60 in the header (32..119), 1000 in the payload
  signal half, dib : natural := 0;
  signal ndone, nfmt, nerr : natural := 0;
 begin
@@ -24,7 +25,7 @@ begin
  base_i => (others => '0'), assm_i => assm, aux_valid_i => '0', busy_o => busy, frame_o => open,
  ram_addr_o => open, ram_data_i => x"123456", aux_addr_o => open, aux_data_i => x"0000",
  rmii_txd_o => txd, rmii_tx_en_o => txen);
- dv <= mdv when manual else '0' when half = cut_half and dib > 1000 else txen;
+ dv <= mdv when manual else '0' when half = cut_half and dib > cut_dib else txen;
  rd <= mrd when manual else txd;
  u_rx : entity work.aes50_rx_deframer
  port map (clk_i => clk, rst_i => rst, fs48_i => '0', rmii_crs_dv_i => dv, rmii_rxd_i => rd,
@@ -55,10 +56,11 @@ begin
  variable octet : std_logic_vector(7 downto 0);
  begin
  clocks(5); rst <= '0'; clocks(5);
- for h in 0 to 1 loop
+ for c in 0 to 3 loop
+  if c < 2 then cut_dib <= 1000; else cut_dib <= 60; end if;
   send('1', -1); assert synced = '1' report "ASSM did not synchronize" severity failure;
   before := ndone;
-  send('0', h);
+  send('0', c mod 2);
   assert synced = '0' and ndone = before report "cut half did not invalidate phase" severity failure;
   send('0', -1);
   assert ndone = before report "unrelated halves played before ASSM" severity failure;
@@ -77,9 +79,9 @@ begin
   assert nfmt = formats report "truncated header published format" severity failure;
   assert nerr = errors + 1 report "truncated header not reported" severity failure;
  end loop;
- report "PASS tb_rx_recovery: both 44.1k halves and all header truncation offsets";
+ report "PASS tb_rx_recovery: both 44.1k halves cut in header or payload, and all header truncation offsets";
  -- Makefile expects an unprefixed PASS line.
- std.textio.write(std.textio.output, string'("PASS tb_rx_recovery") & LF);
+ std.textio.write(std.textio.output, string'("PASS tb_rx_recovery: both 44.1k halves cut in header or payload, and all header truncation offsets") & LF);
  std.env.stop; wait;
  end process;
  process begin wait for 10 ms; assert false report "timeout" severity failure; end process;
